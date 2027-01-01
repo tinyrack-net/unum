@@ -1,4 +1,4 @@
-import { addExpense, expenses } from './lib/expenses.js';
+import { addExpense, expenses, setup } from './lib/expenses.js';
 
 const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -17,6 +17,13 @@ export default {
         fields = await request.json();
       } catch {
         error = 'JSON 형식을 확인하세요.';
+      }
+      // A migration must finish in a separate POST before any ledger query.
+      if (fields?.action === 'setup') {
+        await setup(env);
+        return api ? Response.json({ready: true}) : new Response('<p>준비 완료</p>', {
+          headers: {'content-type': 'text/html; charset=utf-8'}
+        });
       }
       if (!error) error = await addExpense(env, fields);
       if (api && error) return Response.json({ error }, { status: 400 });

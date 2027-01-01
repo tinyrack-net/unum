@@ -44,8 +44,7 @@ void main() {
     expect(c.needsConsent, isFalse);
   });
 
-  test('pairings and opt-in never cross accounts, servers or hosting mode', () async {
-    const local = CoreConfig(baseUrl: 'https://first.test', local: true, token: 'first');
+  test('pairings and opt-in never cross accounts or servers', () async {
     final legacy = jsonEncode({'enabled': true, 'env': 'old'});
     SharedPreferences.setMockInitialValues({
       'device.this_computer.local': legacy,
@@ -64,9 +63,6 @@ void main() {
     expect(computer.enabled, isFalse);
     expect(computer.name, isNull);
     await computer.setEnabled(false);
-    computer.signedIn(local, accountId: 'a');
-    expect(computer.enabled, isFalse);
-    expect(computer.name, isNull);
     computer.signedIn(second, accountId: 'a');
     expect(computer.enabled, isFalse);
     computer.signedIn(first.withToken('another'), accountId: 'a');

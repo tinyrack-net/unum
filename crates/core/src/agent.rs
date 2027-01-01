@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use unum_proto::{
-    client::{Attachment, CredentialField, GoalStatus, RequestKind},
+    client::{ApprovalSubject, Attachment, CredentialField, GoalStatus, RequestKind},
     vault::SecretKind,
 };
 use uuid::Uuid;
@@ -127,6 +127,7 @@ impl Turn<'_> {
             p.agent_overrides.clear();
             p.parent_guards.clear();
             p.ceilings.clone_from(&self.policy.ceilings);
+            principal.apply_policy(&mut p);
         } else {
             crate::policy::retain_snapshot(&mut p, &self.policy);
         }
@@ -262,6 +263,7 @@ pub(crate) async fn advertised(turn: &Turn<'_>) -> Result<Vec<(String, Option<St
 }
 
 pub(crate) struct AgentManifest {
+    folder: Option<crate::projects::ProjectContext>,
     capabilities: crate::composition::Capabilities,
     skills: skill_tools::SkillCatalog,
     specs: Vec<ToolSpec>,
@@ -298,7 +300,7 @@ async fn manifest(
     specs.extend(runtime);
     let capture = turn.capture_renderer().is_some();
     if turn.browsers.configured() {
-        specs.extend(crate::browser::specs());
+        specs.extend(crate::browser::specs_for_wait(turn.runtime.control.policy().browser_wait_seconds));
     }
     specs.extend(turn.devices.prepare(policy));
     specs.push(time_spec());
@@ -337,11 +339,18 @@ async fn manifest(
             && !(delegated && turn.capsule.is_some() && name == "file_send")
     });
     let (catalog, specs, capabilities) = crate::composition::assemble(specs, &mcp, policy, &mut skills)?;
-    Ok(AgentManifest { capabilities, skills, catalog, specs, mcp, features })
+    Ok(AgentManifest { folder: None, capabilities, skills, catalog, specs, mcp, features })
 }
 
 async fn prepare(turn: &Turn<'_>) -> Result<(String, AgentManifest)> {
-    let live = registry(turn).await?;
+    let mut live = registry(turn).await?;
+    live.folder = match turn.project {
+        Some(p) => {
+            let include_skills = skill_tools::Permissions::new(&turn.policy, turn.skill_access).project();
+            Some(crate::projects::ProjectContext::load(turn.hub, p, include_skills).await)
+        }
+        None => None,
+    };
     let system = render_manifest(turn, &live, |_, _, _| {}).await?;
     Ok((system, live))
 }
@@ -350,13 +359,14 @@ async fn render_manifest(
     live: &AgentManifest,
     observe: impl FnMut(&str, &str, bool),
 ) -> Result<String> {
-    let folder = match turn.project {
-        Some(p) => {
-            let include_skills = skill_tools::Permissions::new(&turn.policy, turn.skill_access).project();
-            Some(crate::projects::ProjectContext::load(turn.hub, p, include_skills).await)
-        }
-        None => None,
-    };
+    render_manifest_with_skills(turn, live, &live.skills, observe).await
+}
+async fn render_manifest_with_skills(
+    turn: &Turn<'_>,
+    live: &AgentManifest,
+    skills: &skill_tools::SkillCatalog,
+    observe: impl FnMut(&str, &str, bool),
+) -> Result<String> {
     let browser_profiles = if live.capabilities.prefix("browser_") {
         turn.browsers.profile_list().await?
     } else {
@@ -367,8 +377,8 @@ async fn render_manifest(
         background_work: turn.conv.has_background_work(),
         unattended: turn.conv.unattended(),
         delegated: turn.policy.delegated_by.is_some(),
-        skills: Some(&live.skills),
-        project: turn.project.zip(folder.as_ref()),
+        skills: Some(skills),
+        project: turn.project.zip(live.folder.as_ref()),
         agent: Some(turn.identity),
         browser_profiles: &browser_profiles,
     };
@@ -491,8 +501,9 @@ impl Runner<'_> {
         let mut goal = goal::Run::default();
         let mut goal_mode = worker.is_none() && command.is_none() && conv.active_goal().is_some();
         loop {
-            // One snapshot for the provider request and its entire call batch. Even
-            // without a policy edit, device, skill, goal and MCP availability can change.
+            // The prompt belongs to the turn. Re-evaluate tool availability and
+            // authorization on each request, not project files or skill text:
+            // a tool must not inject new instructions into its own running turn.
             let live;
             let prepared;
             let refreshed;
@@ -509,7 +520,15 @@ impl Runner<'_> {
                     _ = stopped(&mut stop) => return Ok(Outcome::Cancelled),
                     result = async {
                         live.mcp.rediscover(false).await;
-                        prepare(&live).await
+                        let mut next=registry(&live).await?;
+                        next.folder=self.manifest.folder.clone();
+                        if !skill_tools::Permissions::new(&live.policy,live.skill_access).project()
+                            && let Some(folder)=&mut next.folder {folder.skills.clear();}
+                        // Keep live authorization and metadata for tool dispatch, but
+                        // do not add or replace model-facing skill text mid-turn.
+                        let visible = next.skills.restrict_prompt_to(&self.manifest.skills);
+                        let system=render_manifest_with_skills(&live,&next,&visible,|_,_,_|{}).await?;
+                        Ok::<_,anyhow::Error>((system,next))
                     } => result?,
                 };
                 refreshed = Runner { turn: &live, manifest: &prepared.1, system: &prepared.0, worker };
@@ -785,7 +804,8 @@ impl Runner<'_> {
                             return Box::pin(crate::subagents::batch(active, id, &args)).await.map(|out| conv.budget_results(out));
                         }
                         let mut host = CodeHost::new(active);
-                        let result = host.dispatch(name,&args).await;
+                        // Keep the browser and capsule dispatch futures off the turn's select stack.
+                        let result = crate::runtime::in_execution(id,Box::pin(host.dispatch(name,&args))).await;
                         tool_media.append(&mut host.tool_media);
                         result
                     } => Some(r),
@@ -849,16 +869,18 @@ impl Runner<'_> {
                     conv.commit_tool_media(tool_media).await;
                     return Ok(Outcome::Cancelled);
                 };
-                let (ok, output) = match result {
+                let (ok, output, model_only) = match result {
                     // Only annotate direct model reads after authorization and rendering.
                     // Code and capsule callers always receive the literal file.
                     Ok(o) if name == "skill_read" => {
                         let unchanged = conv.skill_in_context(&args, &o);
-                        (true, skill_tools::model_read(&args, o, unchanged))
+                        (true, skill_tools::model_read(&args, o, unchanged), None)
                     }
-                    Ok(o) => (true, o),
-                    Err(e) if e.is::<crate::browser::Interrupted>() => (false, e.to_string()),
-                    Err(e) => (false, format!("error: {e:#}")),
+                    Ok(o) => (true, o, None),
+                    Err(e) => {
+                        let (visible, model_only) = tool_failure(id, &e);
+                        (false, visible, model_only)
+                    }
                 };
                 crate::turn_log::tool(logged_name, ok);
                 if let Some(w) = worker {
@@ -870,7 +892,7 @@ impl Runner<'_> {
                     && (conv.needs_attention()
                         || (!ok && !authorized && problem.is_none() && name != "tool_search"))
                 {
-                    conv.tool_finished(id, &call.id, false, output.clone()).await;
+                    conv.finish_tool_result(id, &call.id, false, output.clone(), model_only).await;
                     for rest in calls {
                         let id = Uuid::new_v4();
                         conv.tool_started(id, &rest.function.name, &Value::Null);
@@ -879,7 +901,7 @@ impl Runner<'_> {
                     bail!("{output}");
                 }
                 if delivered.is_empty() {
-                    conv.tool_finished(id, &call.id, ok, output).await;
+                    conv.finish_tool_result(id, &call.id, ok, output, model_only).await;
                 } else {
                     conv.finish_wait(id, &call.id, output, &delivered).await?;
                 }
@@ -889,6 +911,114 @@ impl Runner<'_> {
             // The next iteration can now steer without splitting a tool-call batch.
         }
     }
+}
+
+/// Worker activity and unattended failures use only the first, user-visible string.
+/// Never infer a trusted fault from guest-controlled error text.
+fn tool_failure(id: Uuid, error: &anyhow::Error) -> (String, Option<String>) {
+    if let Some(fault) = error.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
+        let mut detail = json!(fault);
+        detail["execution_id"] = json!(id);
+        detail["message"] = json!(fault.message());
+        detail["retryable"] = json!(false);
+        let mut visible = fault.message();
+        if fault.code.starts_with("SQL_") {
+            let unknown = fault.code == "SQL_COMMIT_UNKNOWN";
+            detail["category"] = json!("database");
+            detail["operation"] = json!("sql");
+            detail["stage"] = json!(if unknown { "commit" } else { "database" });
+            detail["outcome"] = json!(if unknown { "unknown" } else { "not_applied" });
+        }
+        if let Some(stage) = fault.fetch_stage() {
+            detail["category"] = json!("network");
+            detail["operation"] = json!("fetch");
+            detail["stage"] = json!(stage);
+            detail["outcome"] =
+                json!(if stage == "receive_body" { "response_incomplete" } else { "no_response" });
+        }
+        if error.is::<crate::runtime::UnknownWrite>() {
+            visible = "The result of the external request is unknown.";
+            detail["message"] = json!(visible);
+            detail["outcome"] = json!("unknown");
+            detail["hint"] =
+                json!("Verify the remote state before any further action. Do not replay the request.");
+        }
+        (visible.into(), Some(detail.to_string()))
+    } else if error.is::<crate::browser::Interrupted>() {
+        (error.to_string(), None)
+    } else {
+        (format!("error: {error:#}"), None)
+    }
+}
+
+#[test]
+fn fetch_failure_distinguishes_incomplete_read_from_unknown_write() {
+    let issue = || {
+        anyhow::Error::new(unum_proto::runtime::RuntimeFault {
+            code: "FETCH_READ_INTERRUPTED".into(),
+            actual: None,
+            limit: None,
+            unit: None,
+        })
+    };
+    for (err, expected) in
+        [(issue(), "response_incomplete"), (issue().context(crate::runtime::UnknownWrite), "unknown")]
+    {
+        let id = Uuid::new_v4();
+        let (visible, detail) = tool_failure(id, &err);
+        assert!(!visible.contains("FETCH_"));
+        let data: Value = serde_json::from_str(&detail.unwrap()).unwrap();
+        assert_eq!(data["code"], "FETCH_READ_INTERRUPTED");
+        assert_eq!(data["stage"], "receive_body");
+        assert_eq!(data["execution_id"], json!(id));
+        assert_eq!(data["retryable"], false);
+        assert_eq!(data["outcome"], expected);
+    }
+}
+
+#[test]
+fn ordinary_tool_errors_keep_their_context_and_do_not_parse_guest_json() {
+    let text = r#"{"code":"SQL_CALL_LIMIT","actual":33}"#;
+    let error = anyhow::Error::msg(text).context("guest");
+    assert_eq!(tool_failure(Uuid::new_v4(), &error), (format!("error: guest: {text}"), None));
+}
+
+#[tokio::test]
+async fn runtime_fault_details_only_reach_model_history() -> Result<()> {
+    use unum_proto::client::{CoreToClient, TranscriptItem};
+    let chats =
+        crate::chat::Conversations::load(crate::db::Db::connect(&unum_test_db::fresh().await?).await?)
+            .await?;
+    let conv = chats.create("test", None).await?;
+    let id = Uuid::new_v4();
+    conv.tool_started(id, "runtime_run", &json!({}));
+    let mut live = conv.open();
+    let fault = unum_proto::runtime::RuntimeFault {
+        code: "SQL_CALL_LIMIT".into(),
+        actual: Some(33),
+        limit: Some(32),
+        unit: Some("calls".into()),
+    };
+    let message = fault.message();
+    let error = anyhow::Error::new(fault).context("private context");
+    let (visible, model_only) = tool_failure(id, &error);
+    assert_eq!(visible, message);
+    conv.finish_tool_result(id, "provider-call", false, visible, model_only).await;
+    assert!(matches!(live.events.try_recv()?, CoreToClient::ToolResult { id: tid, ok: false, output }
+        if tid == id && output == message));
+    assert!(matches!(conv.open().items.last(),
+        Some(TranscriptItem::Tool { ok: Some(false), output: Some(output), .. }) if output == message));
+    let history = conv.active_history().2;
+    let detail: Value = serde_json::from_str(history.last().unwrap().content.as_deref().unwrap())?;
+    assert_eq!(
+        detail,
+        json!({
+            "code":"SQL_CALL_LIMIT", "actual":33, "limit":32, "unit":"calls",
+            "execution_id":id, "message":message, "retryable":false,
+            "category":"database", "operation":"sql", "stage":"database", "outcome":"not_applied"
+        })
+    );
+    Ok(())
 }
 
 pub(crate) fn service_key(mcp: &mcp_tools::McpTurn, name: &str) -> Option<String> {
@@ -940,12 +1070,49 @@ mod policy_tests;
 pub(crate) mod questions;
 pub(crate) use code_host::CodeHost;
 
+async fn approval_subject(turn: &Turn<'_>, policy: &Policy) -> Result<Option<ApprovalSubject>> {
+    if let Some(principal) = turn.capsule {
+        return Ok(Some(ApprovalSubject::Capsule { id: principal.id().to_owned() }));
+    }
+    let profiles = turn.store.agent_profiles().await?;
+    anyhow::ensure!(profiles.revision == policy.agent_revision, "Permissions changed");
+    let agent = profiles.agents.iter().find(|p| p.id == turn.agent_id).context("Agent removed")?;
+    Ok(Some(ApprovalSubject::Agent { id: agent.id, name: agent.name.clone() }))
+}
+
+async fn remember_agent_read(turn: &Turn<'_>, current: &Policy, key: &str) -> Result<()> {
+    let mut profiles = turn.store.agent_profiles().await?;
+    anyhow::ensure!(profiles.revision == current.agent_revision, "Permissions changed");
+    let agent = profiles.agents.iter_mut().find(|p| p.id == turn.agent_id).context("Agent removed")?;
+    // A remembered read is not an explicit Allow: it must never defeat a
+    // subsequent block, a profile limit, or a changed MCP read classification.
+    agent.permissions.insert(format!("read:{key}"), Decision::Auto);
+    let saved = turn.store.set_agent_profiles(profiles).await?;
+    let live = turn.current_policy().await?;
+    anyhow::ensure!(
+        live.revision == current.revision && live.agent_revision == saved.revision,
+        "Permissions changed"
+    );
+    Ok(())
+}
+
 async fn authorize(
     turn: &Turn<'_>,
     mcp: &mcp_tools::McpTurn,
     name: &str,
     args: &Value,
     worker: Option<&crate::subagents::Worker<'_>>,
+) -> Result<()> {
+    authorize_call(turn, mcp, name, args, worker, None).await
+}
+
+async fn authorize_call(
+    turn: &Turn<'_>,
+    mcp: &mcp_tools::McpTurn,
+    name: &str,
+    args: &Value,
+    worker: Option<&crate::subagents::Worker<'_>>,
+    host: Option<&mut CodeHost<'_>>,
 ) -> Result<()> {
     // Only CodeHost with a live worker can project a child onto its parent chat.
     // A capsule principal drops the agent profiles, so it cannot authorize this edge.
@@ -1007,7 +1174,8 @@ async fn authorize(
     } else {
         crate::policy::decide(&current, name, key.as_deref(), read_only, args)
     };
-    let decision = if capsule_ask && decision == Decision::Auto { Decision::Ask } else { decision };
+    let only_capsule_asks = capsule_ask && decision == Decision::Auto;
+    let decision = if only_capsule_asks { Decision::Ask } else { decision };
     if !capsule_ask && name.starts_with("schedule_") && decision != Decision::Deny {
         // Scheduler validates the arguments and owns both read prompts and
         // mandatory mutation confirmations, including calls from code.
@@ -1018,19 +1186,31 @@ async fn authorize(
     }
     // Only reads may be remembered across different arguments. No blanket
     // approval for payments, messaging, browser clicks or shell commands.
-    let remember = turn.capsule.is_none()
-        && worker.is_none()
+    let direct = worker.is_none()
+        && current.delegated_by.is_none()
+        && turn.refresh.is_none()
+        && !turn.conv.unattended()
         && !crate::policy::agent_scoped(&current, name, key.as_deref());
-    let repeatable = remember
-        && (read_only
-            || matches!(
-                name,
-                "device_list" | "time_now" | "env_list" | "skill_read" | "skill_list" | "skill_tree"
-            ));
-    let grant = turn.grant_key(&current, &format!("{}:{env:?}", key.as_deref().unwrap_or(name)));
+    let safe_builtin = key.is_none() && crate::policy::rememberable_builtin(name);
+    let agent_read = direct && turn.capsule.is_none() && (safe_builtin || read_only);
+    // A capsule grant is keyed by the installed access snapshot, never by
+    // agent identity alone. Do not persist a server-advertised read as an
+    // unconditional capsule tool Allow (it could later become a write).
+    let capsule_revision = turn
+        .capsule
+        .and_then(|p| p.direct_revision())
+        .filter(|_| direct && only_capsule_asks && safe_builtin && host.is_some());
+    let repeatable = agent_read || capsule_revision.is_some();
+    let grant = match (turn.capsule, capsule_revision) {
+        (Some(p), Some(revision)) => {
+            turn.grant_key(&current, &format!("capsule:{}:{revision}:tool:{name}", p.id()))
+        }
+        _ => turn.grant_key(&current, &format!("{}:{env:?}", key.as_deref().unwrap_or(name))),
+    };
+    let pending = capsule_revision.is_some() && host.as_ref().is_some_and(|h| h.remembers_tool(name));
     match decision {
         Decision::Deny => bail!("the user's policy does not allow {name}"),
-        Decision::Ask if repeatable && turn.conv.granted(current.revision, &grant) => {}
+        Decision::Ask if pending || repeatable && turn.conv.granted(current.revision, &grant) => {}
         // The browser asks with the actual page and control instead.
         Decision::Ask
             if !capsule_ask
@@ -1065,7 +1245,9 @@ async fn authorize(
                         summary,
                         action,
                         remember_chat: repeatable,
-                        remember_service: remember && read_only && key.is_some(),
+                        subject: approval_subject(turn, &current).await?,
+                        remember_tool: repeatable && safe_builtin,
+                        remember_service: agent_read && read_only && key.is_some(),
                     },
                     worker.is_some_and(|w| w.background),
                 )
@@ -1076,13 +1258,14 @@ async fn authorize(
             match answer {
                 Some(Answer::Approved) => {}
                 Some(Answer::ApprovedChat) if repeatable => turn.conv.grant(current.revision, grant),
-                Some(Answer::ApprovedService) if remember && read_only => {
-                    let mut next = turn.store.policy().await?;
-                    anyhow::ensure!(next.revision == current.revision, "Permissions changed");
-                    let key = key.context("unknown service")?;
-                    next.rules.remove(&key);
-                    next.rules.insert(format!("read:{key}"), Decision::Auto);
-                    turn.store.set_policy(next).await?;
+                Some(Answer::ApprovedTool) if capsule_revision.is_some() => {
+                    host.context("missing capsule host")?.remember_tool(name)?;
+                }
+                Some(Answer::ApprovedTool) if agent_read && safe_builtin => {
+                    remember_agent_read(turn, &current, name).await?;
+                }
+                Some(Answer::ApprovedService) if agent_read && read_only => {
+                    remember_agent_read(turn, &current, key.as_deref().context("unknown service")?).await?;
                 }
                 Some(Answer::Denied | Answer::Dismissed) => {
                     bail!("The user denied running {name}. Do not retry it; ask or continue otherwise.");
@@ -1131,6 +1314,8 @@ async fn authorize_script(
                 summary: worker.map_or_else(|| summary.to_string(), |w| w.waiting(summary)),
                 action: None,
                 remember_chat: remember,
+                subject: approval_subject(turn, &current).await?,
+                remember_tool: false,
                 remember_service: false,
             },
             worker.is_some_and(|w| w.background),
@@ -1507,4 +1692,19 @@ pub(crate) async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
         // The sender lives as long as the conversation; never resolve.
         std::future::pending::<()>().await;
     }
+}
+
+#[test]
+fn sql_commit_uncertainty_is_not_retryable() {
+    let error = unum_proto::runtime::RuntimeFault {
+        code: "SQL_COMMIT_UNKNOWN".into(),
+        actual: None,
+        limit: None,
+        unit: None,
+    };
+    let (_, raw) = tool_failure(Uuid::new_v4(), &error.into());
+    let detail: serde_json::Value = serde_json::from_str(&raw.unwrap()).unwrap();
+    assert_eq!(detail["outcome"], "unknown");
+    assert_eq!(detail["retryable"], false);
+    assert_eq!(detail["stage"], "commit");
 }

@@ -13,6 +13,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urlencode
 
 from integration_resources import STATIC, Resources, requirements
 from loopback_http import ThreadingHTTPServer
@@ -60,6 +61,57 @@ def _environment(env, work):
     # registers it for the user. Never let uv discover it with a synthetic home.
     child.setdefault('UV_PYTHON', sys.executable)
     return service, child
+
+
+def _postgres(env, ident):
+    """One pre-provisioned PG18 fixture per leaf, never deployment DSNs.
+
+    NATIVE_PG_ROOT/<ident>/port holds the explicit port. Use either a peer
+    socket in that directory or loopback TLS (ca.pem, capsule.key and a
+    per-role .password file). The fixture owner provisions the broker and
+    retires the directory after use. Never recycle a partially migrated DB.
+    """
+    root = Path(env.get('NATIVE_PG_ROOT') or '')
+    if not root.is_absolute():
+        raise ValueError('native server requires an absolute, dedicated NATIVE_PG_ROOT')
+    fixture = root / ident
+    if not fixture.is_dir() or fixture.resolve().parent != root.resolve() or fixture.is_symlink():
+        raise ValueError('missing dedicated native PostgreSQL fixture for this suite')
+    def read_local(name):
+        path = fixture / name
+        try:
+            if path.is_file() and not path.is_symlink():
+                return path.read_bytes().rstrip(b'\r\n')
+        except OSError:
+            pass
+        raise ValueError('incomplete native PostgreSQL fixture')
+
+    port = read_local('port').decode('ascii', errors='replace')
+    if not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535:
+        raise ValueError('invalid native PostgreSQL fixture port')
+    settings = {}
+    peer = (fixture / f'.s.PGSQL.{port}').is_socket()
+    if peer:
+        host = 'localhost'
+        query = urlencode(dict(host=str(fixture), sslmode='disable'))
+    else:
+        host = HOST
+        ca, key = fixture / 'ca.pem', fixture / 'capsule.key'
+        if ca.is_symlink() or key.is_symlink() or not ca.is_file() or not key.is_file() or key.stat().st_size != 32:
+            raise ValueError('expected dedicated PostgreSQL peer socket or loopback TLS fixture')
+        query = urlencode(dict(sslmode='verify-full', sslrootcert=str(ca)))
+        settings['CAPSULE_DB_KEY_FILE'] = str(key)
+    for name, role in [('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'), ('VAULT_DATABASE_URL', 'vault')]:
+        login = role
+        if not peer:
+            password = read_local(f'{role}.password')
+            if not re.fullmatch(rb'[a-zA-Z0-9_-]+', password):
+                raise ValueError('expected URL-safe native fixture password')
+            login += ':' + password.decode('ascii')
+        settings[name] = f'postgres://{login}@{host}:{port}/{role}?{query}'
+    # Atomically claim even across concurrent worktrees. Never reset on failure.
+    (fixture / 'claimed').mkdir(mode=0o700)
+    return settings
 
 
 def _signal_group(proc, sig):
@@ -238,6 +290,7 @@ def stack(name: str, ident: str, root: Path, env: dict, log: BinaryIO):
             argv = [str(binary), '--listen', f'{HOST}:0', '--data-dir', str(work / 'data')]
             if spec.web:
                 argv.extend(['--web-dir', str(web)])
+            settings.update(_postgres(env, ident))
             port = _start(cleanup, work, settings, 'unum-server', argv, server=True)
         child['BASE'] = child['UNUM_TEST_BASE'] = f'http://{HOST}:{port}'
         log.write(f"native {ident} on {child['BASE']}\n".encode())

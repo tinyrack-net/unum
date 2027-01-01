@@ -2,4 +2,5 @@
 # removes the service. Keep the network for core's host fixture connections.
 services:
   core:
-    depends_on: !reset []
+    depends_on:
+      browser: !reset null

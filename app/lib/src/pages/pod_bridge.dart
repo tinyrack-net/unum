@@ -35,10 +35,67 @@ class PodBridge {
     jsonEncode({'error': message}),
   ];
 
-  /// Returns [status, type, body]. Throws when the view must stop.
+  // Only this mounted bridge knows the server handles. Remove a cursor while
+  // awaiting its response: neither overlapping nor failed pulls can replay it.
+  final _streams = <int, ({String id, int part})>{};
+  bool _closed = false;
+
+  void shutdown() {
+    _closed = true;
+    for (final cursor in _streams.values) {
+      unawaited(_cancel(cursor.id, cursor.part));
+    }
+    _streams.clear();
+  }
+
+  Future<void> _cancel(String id, int part) async {
+    try {
+      await queries.api.podBrowserStream(
+        pod.id,
+        stream: id,
+        revision: pod.revision,
+        part: part,
+        cancel: true,
+      );
+    } catch (_) {
+      // Best effort on teardown. Never retry an uncertain operation.
+    }
+  }
+
+  void _track(int seq, String id, int part) {
+    if (_closed) {
+      unawaited(_cancel(id, part));
+      throw StateError('Closed capsule');
+    }
+    _streams[seq] = (id: id, part: part);
+  }
+
+  /// Returns [status, type, body] with an optional streaming flag, or [done, chunk].
   Future<List<Object?>> request(Object? packet) async {
-    if (packet case [int _, final String method, final String path, final String? body, final String? type]
-        when const {'GET', 'POST'}.contains(method) && path.length <= 2048) {
+    if (_closed) throw StateError('Closed capsule');
+    if (packet case [int seq, String op, int part] when op == 'pull' || op == 'cancel') {
+      final cursor = _streams[seq];
+      if (cursor == null || cursor.part != part) throw const FormatException('Invalid capsule stream part');
+      _streams.remove(seq);
+      try {
+        final result = await queries.api.podBrowserStream(
+          pod.id,
+          stream: cursor.id,
+          revision: pod.revision,
+          part: part,
+          cancel: op == 'cancel',
+        );
+        if (!result.done && op == 'pull') _track(seq, cursor.id, part + 1);
+        return [result.done, result.chunk];
+      } on ApiException catch (e) {
+        // Reject only the reader on transport loss or an interrupted upstream.
+        // Revocation (including 409) must still stop the entire view.
+        if (e.status == 502 || (e.connectionFailure && !e.unauthorized)) return [false, ''];
+        rethrow;
+      }
+    }
+    if (packet case [int seq, final String method, final String path, final String? body, final String? type]
+        when !_streams.containsKey(seq) && const {'GET', 'POST'}.contains(method) && path.length <= 2048) {
       if (path == '/api/__unum/sign-in') {
         final valid =
             method == 'POST' &&
@@ -59,13 +116,13 @@ class PodBridge {
           body == null &&
           type == null;
       if (external || path.startsWith('/api/')) {
-        return _send(PodRequest(method: method, path: path, body: body, contentType: type), external);
+        return _send(seq, PodRequest(method: method, path: path, body: body, contentType: type), external);
       }
     }
     throw const FormatException('Invalid capsule request');
   }
 
-  Future<List<Object?>> _send(PodRequest request, bool external) async {
+  Future<List<Object?>> _send(int seq, PodRequest request, bool external) async {
     final latest = refresh?.status?.generation ?? 0;
     final PodHttpOutput result;
     try {
@@ -95,6 +152,10 @@ class PodBridge {
     if (result.revision != pod.revision) throw StateError('Stale capsule');
     if (!external) generation = result.generation;
     final r = result.response;
+    if (result.stream case final id?) {
+      _track(seq, id, 0);
+      return [r.status, r.contentType, '', true];
+    }
     return [r.status, r.contentType, r.body];
   }
 

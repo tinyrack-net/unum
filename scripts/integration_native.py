@@ -39,6 +39,6 @@ def command(name, env):
     return ['xvfb-run', '-a', 'dbus-run-session', '--', f'app/build/linux/{arch}/debug/bundle/unum']
 
 
-def linux_build(step, target, server):
+def linux_build(step, target):
     return step('flutter', 'build', 'linux', '--debug', '-t', 'integration_test/desktop_test.dart',
-                cwd='app', UNUM_SERVER=server, UNUM_ENVD=str(target / 'release' / 'envd'))
+                cwd='app', UNUM_ENVD=str(target / 'release' / 'envd'))

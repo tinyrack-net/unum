@@ -53,9 +53,14 @@ async def start_background(peer, token):
     return cid
 
 
+def dock_button(host, label):
+    # Flutter exposes both the disclosure container and its text button.
+    return host.get_by_text(label, exact=True).and_(host.get_by_role('button'))
+
+
 async def check_background(page, host):
-    queue = host.get_by_text('Queued · 3', exact=True).and_(host.get_by_role('button'))
-    agents = host.get_by_text('Subagents · 2 active', exact=True).and_(host.get_by_role('button'))
+    queue = dock_button(host, 'Queued · 3')
+    agents = dock_button(host, 'Subagents · 2 active')
     latest = host.get_by_role('button', name='Scroll to latest')
     tail = host.get_by_role('status', name=re.compile(r'^.+, Running$')).last
     composer = host.get_by_role('textbox').last
@@ -153,19 +158,30 @@ async def main():
 
             try:
                 await open_page('/settings/environments')
+                access = host.get_by_role('switch', name='Allow Unum access', exact=True)
+                save = host.get_by_role('button', name='Save', exact=True)
                 for enabled in (False, True):
+                    await host.get_by_role('button', name='Connected test-linux' if not enabled else 'Connected test-linux Access off', exact=True).click()
+                    await expect(access).to_be_checked(checked=not enabled)
+                    await access.click()
+                    await expect(access).to_be_checked(checked=enabled)
                     async with page.expect_response(lambda r: r.request.method == 'PUT' and r.url.endswith('/envs/test-linux/enabled')) as response:
-                        await host.get_by_role('switch', name='test-linux', exact=True).click()
+                        await save.click()
                     assert (await (await response.value).json())['enabled'] == enabled
+                    await page.wait_for_url('**/settings/environments')
                 await open_page('/settings/skills')
-                await host.get_by_role('button', name='Skill permissions', exact=True).wait_for()
+                runtime = host.get_by_role('switch', name=re.compile(r'^runtime .*System · Read only$'))
+                await expect(runtime).to_have_attribute('aria-checked', 'true')
+                await expect(runtime).to_have_attribute('aria-disabled', 'true')
+                await open_page('/settings/policy')
+                await host.get_by_role('button', name=re.compile(r'^Skill permissions\b')).click()
+                await expect(host.get_by_role('button', name=re.compile(r'^System skills\b'), expanded=False)).to_be_visible()
                 await capture('skills')
                 profiles = (await client.get(e2e.AGENTS, headers=headers)).raise_for_status().json()
                 [default] = profiles['agents']
                 assert default['allow_subagent'] and default['description'].strip()
                 await open_page('/settings/agents/' + default['id'])
                 toggle = host.get_by_role('switch', name='Let other agents assign work to this agent')
-                save = host.get_by_role('button', name='Save', exact=True)
                 await expect(toggle).to_be_checked()
                 for allowed in (False, True):
                     await toggle.click()
@@ -187,7 +203,7 @@ async def main():
                 await capture('chat')
                 for width, height in [(1280, 800), (390, 844)]:
                     await page.set_viewport_size({'width': width, 'height': height})
-                    await host.get_by_role('button', name=re.compile('^Check files Completed')).first.click()
+                    await host.get_by_role('button', name=re.compile('^Check files, Completed')).first.click()
                     await expect(host).to_contain_text('Found files')
                     if width == 390:
                         await expect(host.get_by_role('textbox')).to_have_count(0)
@@ -213,8 +229,8 @@ async def main():
                 await open_page('/c/' + cid)
                 await check_background(page, host)
                 await host.get_by_role('button', name='Stop', exact=True).last.click()
-                await expect(host.get_by_role('button', name='Queue paused · 3')).to_be_visible()
-                await expect(host.get_by_role('button', name='Subagents · 2 active')).to_be_visible()
+                await expect(dock_button(host, 'Queue paused · 3')).to_be_visible()
+                await expect(dock_button(host, 'Subagents · 2 active')).to_be_visible()
                 assert not errors, errors
             except Exception:
                 await page.screenshot(path=pathlib.Path(OUT) / 'failed.png')

@@ -24,7 +24,7 @@ use sqlx::Row;
 use tokio::sync::Mutex;
 use unum_proto::{
     mcp::{McpAuth, McpServer, McpStatus, McpTool, PutMcpServer},
-    vault::{OAuthStart, ProxyRequest, PutSecret, SecretKind},
+    vault::{OAuthStart, ProxyRequest, SecretKind},
 };
 use uuid::Uuid;
 
@@ -368,17 +368,10 @@ impl Mcp {
             Some(sid)
         } else {
             match (req.auth, req.token.as_deref().filter(|t| !t.is_empty())) {
-                (McpAuth::Token, Some(token)) => Some(
-                    self.vault
-                        .create(&PutSecret {
-                            origins: vec![origin(&url)],
-                            kind: SecretKind::ApiToken,
-                            name: title.to_string(),
-                            fields: BTreeMap::from([("token".to_string(), token.to_string())]),
-                        })
-                        .await?
-                        .id,
-                ),
+                (McpAuth::Token, Some(token)) => {
+                    anyhow::ensure!(source == "user", "only the owner can supply a token");
+                    Some(self.vault.proxy_client().create_mcp_token(title, &url, token).await?)
+                }
                 _ => None,
             }
         };
@@ -394,7 +387,7 @@ impl Mcp {
         .bind(id.to_string())
         .bind(&name)
         .bind(title)
-        .bind(url.as_str().trim_end_matches('/'))
+        .bind(if req.auth == McpAuth::Token { url.as_str() } else { url.as_str().trim_end_matches('/') })
         .bind(auth)
         .bind(secret.map(|s| s.to_string()))
         .bind(req.auth_header.filter(|h| !h.trim().is_empty()))
@@ -433,15 +426,10 @@ impl Mcp {
     /// Stores a new token for a token server.
     pub async fn set_token(&self, id: Uuid, token: &str) -> Result<()> {
         let s = self.get(id).await?.context("no such server")?;
+        anyhow::ensure!(s.auth == McpAuth::Token, "not a token server");
         let url = validate_url(&s.url)?;
-        let put = PutSecret {
-            origins: vec![origin(&url)],
-            kind: SecretKind::ApiToken,
-            name: s.title.clone(),
-            fields: BTreeMap::from([("token".to_string(), token.to_string())]),
-        };
-        // A connection may share a user-owned token with other consumers.
-        let secret = self.vault.create(&put).await?.id;
+        // Never overwrite a shared token when rotating a connection.
+        let secret = self.vault.proxy_client().create_mcp_token(&s.title, &url, token).await?;
         self.attach_secret(id, secret).await?;
         self.refresh_tools(id).await;
         Ok(())
@@ -1175,7 +1163,7 @@ mod tests {
     #[tokio::test]
     async fn oauth_and_schema_caches_are_account_local() -> Result<()> {
         async fn account(dir: &std::path::Path) -> Result<Mcp> {
-            let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
+            let db = Db::connect(&unum_test_db::for_path(&dir.join("core.db")).await?).await?;
             let (vault, _) = Vault::open(dir.into(), None, None).await?;
             Ok(Mcp::new(db, vault))
         }
@@ -1225,6 +1213,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dedicated_mcp_tokens_reach_only_the_configured_endpoint() -> Result<()> {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+        let router = Router::new().route(
+            "/mcp/",
+            post(|headers: HeaderMap, Json(req): Json<Value>| async move {
+                if headers.get("authorization").and_then(|h| h.to_str().ok()) != Some("Bearer fixture") {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                let result = if req["method"] == "tools/call" {
+                    json!({"content":[{"type":"text","text":"authorized"}]})
+                } else {
+                    json!({"tools":[{"name":"whoami"}]})
+                };
+                Ok(Json(json!({"jsonrpc":"2.0", "id":req["id"], "result":result})))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp/", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("core.db")).await?).await?;
+        let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
+        let mcp = Mcp::new(db, vault);
+        let mut req: PutMcpServer = serde_json::from_value(json!({
+            "title":"Tok", "url":url, "auth":"token", "token":"wrong"
+        }))?;
+        let initial = mcp.create(req.clone(), "user").await?;
+        assert_eq!(initial.status, McpStatus::NeedsAuth);
+        assert!(initial.last_error.as_deref().unwrap_or_default().contains("401"));
+        req.token = None;
+        req.secret_id = initial.secret_id;
+        assert!(mcp.create(req.clone(), "user").await.unwrap_err().to_string().contains("HTTPS"));
+        req.secret_id = None;
+        req.title = "Tok2".into();
+        let pending = mcp.create(req, "agent").await?;
+        for previous in [initial, pending] {
+            mcp.set_token(previous.id, "fixture").await?;
+            let mut connected = mcp.get(previous.id).await?.unwrap();
+            assert_ne!(connected.secret_id, previous.secret_id);
+            assert_eq!(connected.status, McpStatus::Connected);
+            assert_eq!(connected.tools[0].name, "whoami");
+            assert_eq!(mcp.call_tool(&connected, "whoami", json!({}), None).await?, "authorized");
+            connected.url.push_str("?other");
+            assert!(mcp.list_tools(&connected).await.is_err());
+        }
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_disabled_server_can_be_checked_without_offering_its_tools() -> Result<()> {
         use axum::{Json, Router, http::StatusCode, routing::post};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1249,7 +1291,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
 
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("core.db")).await?).await?;
         let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
         let mcp = Mcp::new(db, vault);
         let id = Uuid::new_v4();

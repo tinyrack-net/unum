@@ -200,7 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn reading_shows_the_current_agent_and_each_source() -> Result<()> {
-        let store = crate::store::Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = crate::store::Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let mut profiles = store.agent_profiles().await?;
         let mut other = profiles.agents[0].clone();
         other.id = Uuid::new_v4();

@@ -5,7 +5,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
 
-enum UpdateRole { mobile, desktop, host }
+enum UpdateRole { mobile, desktop }
 
 class UpdatePrompt extends StatelessWidget {
   const UpdatePrompt({super.key, required this.version, required this.role});
@@ -21,7 +21,6 @@ class UpdatePrompt extends StatelessWidget {
       description: Text(switch (role) {
         UpdateRole.mobile => l.updatePrompt,
         UpdateRole.desktop => l.updateDesktopPrompt,
-        UpdateRole.host => l.updateHostPrompt,
       }),
       actions: [
         TRButton(

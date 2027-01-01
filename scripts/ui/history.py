@@ -83,19 +83,16 @@ async def inspect(browser, token, cid, device, width, height):
             await page.screenshot(path=OUT / f'{device}-{theme}.png')
         tail = await frame()
         if device == 'mobile':
-            reader = host.get_by_role('button', name='View full text').last
-            await reader.click()
-            back = host.get_by_role('button', name='Back', exact=True).last
-            await back.wait_for()
-            await wheel(3000)
-            await host.get_by_text('print(7,', exact=False).or_(host.get_by_label('print(7,', exact=False)).first.wait_for()
-            await page.screenshot(path=OUT / 'mobile-reader.png')
-            await back.click()
-            await reader.wait_for()
-            await page.mouse.move(x, 360)
-            await page.wait_for_timeout(400)
-            assert tail == await frame(), 'closing full text moved the transcript'
-            print('ok: mobile full text reaches final line and returns to chat', flush=True)
+            # Code now wraps inline, including its last line, without a separate reader.
+            assert not await host.get_by_role('button', name='View full text').count()
+            last_line = "print(7, '" + 'x' * 140 + "')"
+            await host.get_by_text(last_line, exact=False).or_(host.get_by_label(last_line, exact=False)).last.wait_for()
+            await page.screenshot(path=OUT / 'mobile-inline-code.png')
+            await wheel(-650)
+            assert tail != await frame(), 'cannot scroll within inline code'
+            await wheel(650)
+            assert tail == await frame(), 'returning to the last code line moved the transcript'
+            print('ok: mobile inline code reaches final line and returns to chat end', flush=True)
         await wheel(1800)
         assert tail == await frame(), 'did not open at bottom'
         await wheel(-1400)
@@ -105,7 +102,7 @@ async def inspect(browser, token, cid, device, width, height):
         middle = await frame()
         if device == 'mobile':
             await host.get_by_role('button', name='Open navigation').click()
-        await host.get_by_role('button', name=re.compile(r'^Settings(?:\s|$)')).click()
+        await host.get_by_role('button', name=re.compile(r'^Settings(?:\s|$)')).evaluate('el => el.click()')
         await page.wait_for_url('**/settings')
         await host.get_by_role('button', name='Back', exact=True).click()
         await page.wait_for_url(BASE + '/c/' + cid)
@@ -188,7 +185,7 @@ async def regenerate_answer(browser, token, device, width, height):
     host = page.locator('flt-semantics-host')
     retry = host.get_by_role('button', name='Regenerate answer', exact=True)
     try:
-        await page.goto(BASE)
+        await page.goto(BASE + '/new')
         await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
         await host.get_by_role('textbox', name='Message Unum').click()
         await page.wait_for_timeout(200)
@@ -224,7 +221,7 @@ async def retry_failed_turn(browser, token, device, width, height):
     host = page.locator('flt-semantics-host')
     retry = host.get_by_role('button', name='Retry', exact=True)
     try:
-        await page.goto(BASE)
+        await page.goto(BASE + '/new')
         await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
         composer = host.get_by_role('textbox', name='Message Unum')
         await composer.click()
@@ -277,7 +274,9 @@ async def main():
             await asyncio.gather(regenerate_answer(browser, token, 'desktop', 1280, 800),
                                  regenerate_answer(browser, token, 'mobile', 390, 844))
             chats = httpx.get(BASE + '/api/conversations', headers={'Authorization': 'Bearer ' + token})
-            assert len(chats.raise_for_status().json()) == 6, 'retry created an extra conversation'
+            rows = chats.raise_for_status().json()
+            assert sum(bool(row.get('is_main')) for row in rows) == 1
+            assert len([row for row in rows if not row.get('is_main')]) == 6, 'retry created an extra conversation'
             await inspect(browser, token, cid, 'desktop', 1280, 800)
             await inspect(browser, token, mobile, 'mobile', 390, 844)
         finally:

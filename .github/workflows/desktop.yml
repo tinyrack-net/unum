@@ -36,10 +36,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: web
-          path: app/build/web
+      - name: Validate the Mac runner before packaging, including deferred releases
+        if: inputs.platform == 'darwin-arm64'
+        run: |
+          python -m unittest discover -s scripts -p "test_verify*.py"
+          python scripts/test_capture_contract.py
+          python -m unittest discover -s scripts -p "test_ui_check.py"
+          python scripts/verify.py test --plan rust:unum-proto flutter:loading
       - name: Reuse tested envd from this run
         shell: bash
         run: python scripts/release/envd.py extract ${{ inputs.platform }} "$VERSION"
@@ -48,21 +51,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev libmpv-dev libepoxy-dev libwebkit2gtk-4.1-dev liblzma-dev squashfs-tools
           pkg-config --atleast-version=2.38 webkit2gtk-4.1
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: server-${{ inputs.platform }}
-          path: out/server
-      - name: Restore native server executable permissions and path
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          server = Path('out/server', 'unum-server.exe' if os.name == 'nt' else 'unum-server').resolve(strict=True)
-          server.chmod(0o755)
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              print(f'UNUM_SERVER={server}', file=env)
-          PY
       # Bootstrap from Flutter's git tag, not the x64-only Windows/Linux SDK archives.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -90,13 +78,6 @@ jobs:
         run: |
           [[ -z "$UPDATE_KEY" || "$UPDATE_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           echo "key=$UPDATE_KEY" >> "$GITHUB_OUTPUT"
-      - name: Cache pinned CEF Minimal archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/native-cef/cache
-          key: cef-minimal-${{ inputs.platform }}-${{ hashFiles('native/browser/cef.lock.json') }}
-      - name: Verify browser SDK before packaging
-        run: python native/browser/sdk.py ${{ inputs.platform }} target/native-cef/cache
       - name: Build native release
         working-directory: app
         run: |

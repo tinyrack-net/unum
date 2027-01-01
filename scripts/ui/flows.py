@@ -111,7 +111,7 @@ async def setup(page: Page):
         check(await wait_text(page, "Connected to Server defaults.", 10), "the server connection lists its models")
     await finish_setup(page, skip_model=PART == "phone")
     await page.wait_for_timeout(2000)
-    check(path(page) == "/", f"setup lands on the chat ({path(page)})")
+    check(re.fullmatch(r"/c/[0-9a-f-]{36}", path(page)) and await has(page, "Unum"), f"setup lands on the main chat ({path(page)})")
     if PART == "phone":
         await button(page, "Connect an AI model")
         check(await has(page, "Add provider"), "skipping offers a direct route to the first provider")
@@ -122,14 +122,19 @@ async def desktop(page: Page):
     capsules = sem(page).get_by_role("button", name="Capsules", exact=True)
     check(await capsules.count() == 1, "main navigation exposes Capsules once")
     # Settings: two-level navigation, history and deep links.
-    await button(page, "Settings")
+    await button(page, "New chat")
+    check(path(page) == "/new", "explicit new chat leaves the main chat")
+    # Activate the semantics action; Flutter's virtual row can overlap other hit targets.
+    await sem(page).get_by_role("button", name=re.compile(r"^Settings(?:\s|$)")).evaluate("el => el.click()")
+    await page.wait_for_url(BASE + "/settings", timeout=5000)
+    await page.wait_for_timeout(900)
     check(path(page) == "/settings", f"settings opens /settings ({path(page)})")
     check(await has(page, "Language model") and await has(page, "Account"), "settings shows its category list")
     categories = await sem(page).aria_snapshot()
     check(await sem(page).get_by_role("button", name="New chat", exact=True).count() == 0,
           "settings replaces the main navigation")
-    labels = ("Unum", "Features", "Scheduled tasks", "Notes", "Vault", "Connections & workspace",
-              "Privacy & security", "Permissions", "MCP services", "App")
+    labels = ("Preferences", "Agents", "Scheduled tasks", "Notes", "Vault", "Tools & connections",
+              "Account & security", "Permissions", "MCP services", "Data & automation")
     missing = [label for label in labels if label not in categories]
     check(not missing, f"settings groups are visible (missing: {missing})")
     check(await capsules.count() == 0, "settings does not duplicate the Capsules library")
@@ -149,7 +154,7 @@ async def desktop(page: Page):
     check(path(page) == "/settings/environments" and await has(page, "Environments"), f"reload keeps the page ({path(page)})")
     await page.goto(f"{BASE}/settings/features")
     await ready(page)
-    check(path(page) == "/settings/notes" and await has(page, "Notes access", exact=False), f"old Features link opens Notes ({path(page)})")
+    check(path(page) == "/settings/notes" and await has(page, "Access to all notes", exact=False), f"old Features link opens Notes ({path(page)})")
     await page.goto(f"{BASE}/settings/nope")
     await ready(page)
     check(path(page) == "/settings", f"unknown category falls back to /settings ({path(page)})")
@@ -164,7 +169,7 @@ async def desktop(page: Page):
 
     # Chat: stream, stop, sidebar entry, reload, delete.
     await button(page, "Back")
-    check(path(page) == "/", f"new chat is / ({path(page)})")
+    check(path(page) == "/new", f"new chat is /new ({path(page)})")
     check(not await has(page, "All environments"), "global composer omits environment label")
     await button(page, "This chat · Unum · mock-model")
     await sem(page).get_by_role("button", name=re.compile("^Model")).last.click()
@@ -212,7 +217,7 @@ async def desktop(page: Page):
     check(before == await page.screenshot(clip=clip), "reload already shows the end of a long reply")
 
     await button(page, "New chat")
-    check(path(page) == "/" and await has(page, "How can I help?"), "new chat starts empty")
+    check(path(page) == "/new" and await has(page, "How can I help?"), "new chat starts empty")
     await page.go_back()
     await page.wait_for_timeout(1500)
     check(path(page) == conv and await wait_text(page, "PONG", 10), f"back returns to the conversation ({path(page)})")
@@ -224,7 +229,7 @@ async def desktop(page: Page):
     check(await has(page, "Delete this conversation?"), "delete asks for confirmation")
     await sem(page).get_by_role("button", name="Delete", exact=True).last.click()
     await page.wait_for_timeout(1000)
-    check(path(page) == "/", f"deleting the open conversation goes to a new chat ({path(page)})")
+    check(path(page) == "/new", f"deleting the open conversation goes to a new chat ({path(page)})")
     check(await sem(page).get_by_role("button", name=f"Options for {title}", exact=True).count() == 0, "deleted conversation leaves the sidebar")
 
 
@@ -284,7 +289,7 @@ async def phone(page: Page):
     await button(page, "Open navigation")
     check(await has(page, "New chat"), "phone drawer opens")
     await button(page, "New chat")
-    check(path(page) == "/", f"drawer navigates ({path(page)})")
+    check(path(page) == "/new", f"drawer navigates ({path(page)})")
 
 
 async def main():

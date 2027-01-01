@@ -12,11 +12,9 @@ import 'dart:io';
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRNavigationPane, TRSwitch;
 
 import 'package:unum_app/main.dart';
-import 'package:unum_app/src/core_client.dart' show CoreApi, CoreConfig, PresetConnection, ServerConnection;
-import 'package:unum_app/src/settings.dart' show defaultDeviceName;
+import 'package:unum_app/src/core_client.dart' show CoreApi, CoreConfig, ServerConnection;
 import 'package:unum_app/src/device/this_computer.dart';
 import 'package:unum_app/src/device/wsl_discovery.dart';
-import 'package:unum_app/src/device/local_server.dart';
 import 'package:flutter/widgets.dart' show EditableText, Scrollable;
 import 'package:unum_app/src/session.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -370,73 +368,24 @@ for line in sys.stdin:
     await t.pumpAndSettle();
   });
 
-  testWidgets('local server onboarding never opts into the shell or sharing', (t) async {
+  testWidgets('desktop starts at the server address without enabling the shell', (t) async {
     SharedPreferences.setMockInitialValues({});
-    final tmp = await Directory.systemTemp.createTemp('unum-local-');
-    addTearDown(() => tmp.delete(recursive: true));
-    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final server = LocalServer(directory: tmp, port: socket.port);
-    await socket.close();
-    expect(server.bundled, isTrue);
-    addTearDown(server.stop);
-    final session = AppSession(localServer: server);
+    final session = AppSession();
     _isolate(session);
+    addTearDown(session.device.shutdown);
     await t.pumpWidget(UnumApp(session: session..boot()));
     await _until(t, () => session.stage == AppStage.connect);
     await t.pumpAndSettle();
-    await t.tap(find.text('Run a server on this computer'));
-    await _until(t, () => session.stage == AppStage.setup);
-    await t.pumpAndSettle();
-    expect(find.text('Create an administrator account'), findsOneWidget);
-    expect(server.shared, isFalse);
-    expect(server.backend, BrowserBackend.disabled);
-    expect(server.browser, isEmpty);
+    expect(find.byType(EditableText), findsOneWidget);
     expect(session.device.computer!.enabled, isFalse);
-    await t.enterText(find.byType(EditableText).first, 'admin@example.test');
-    for (final f in [find.byType(EditableText).at(1), find.byType(EditableText).last]) {
-      await t.enterText(f, 'desktop-test-only');
-    }
-    // No model connection is selected during the local-only onboarding check.
-    for (final label in ['Continue', 'Set up later']) {
-      await t.ensureVisible(find.text(label));
-      await t.pumpAndSettle();
-      await t.tap(find.text(label));
-      await t.pumpAndSettle();
-    }
-    await _until(t, () => session.stage == AppStage.ready);
-    expect(session.stage, AppStage.ready);
+    await t.enterText(find.byType(EditableText), base);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Connect to your server').last);
+    await _until(t, () => session.stage == AppStage.login);
+    expect(session.stage, AppStage.login);
     expect(session.device.computer!.state, EnvdState.off);
-    await _until(t, () => session.device.link.online);
-    await t.pumpAndSettle();
-    await t.tap(find.text('Settings'));
-    await t.pumpAndSettle();
-    await t.scrollUntilVisible(
-      find.text('This device'),
-      240,
-      scrollable: find.descendant(of: find.byType(TRNavigationPane), matching: find.byType(Scrollable)).first,
-    );
-    await t.pumpAndSettle();
-    await t.tap(find.text('This device').first);
-    await t.pumpAndSettle();
-    expect(find.text('Use this computer'), findsWidgets);
-    expect(find.text('Capsule screenshots'), findsNothing);
-    final mockPort = int.tryParse(Platform.environment['MOCK_LLM_PORT'] ?? '');
-    if (mockPort != null) {
-      final draft = await session.api.checkConnection(
-        PresetConnection('bifrost', baseUrl: 'http://127.0.0.1:$mockPort/v1', apiKey: 'mock'),
-      );
-      await session.api.saveConnection(draft.id, name: 'Local mock', defaultModel: 'mock-model');
-      await checkDesktopCapture(t, server.url, session.config!.token!, hostName: defaultDeviceName());
-      expect(session.device.computer!.enabled, isFalse);
-      expect(server.shared, isFalse);
-    }
-    await session.configureServer(false, BrowserBackend.cdp, 'http://127.0.0.1:9222');
-    await t.pumpAndSettle();
-    expect(session.stage, AppStage.ready);
-    expect(server.backend, BrowserBackend.cdp);
-    expect(server.browser, 'http://127.0.0.1:9222');
     await session.changeServer();
-    expect(server.running, isFalse);
     await t.pumpAndSettle();
+    expect(session.stage, AppStage.connect);
   });
 }

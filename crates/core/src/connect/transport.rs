@@ -300,7 +300,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn disabled_query_and_invalid_prefaces_are_terminal() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let off = listen(endpoint(None, Endpoint::Pair(Arc::new(store.clone()), None))).await?;
         let url = listen(endpoint(
             Some(Arc::new(crate::connect::test_identity()?)),
@@ -467,7 +467,8 @@ pub(crate) mod tests {
 
         async fn with_relay(remote: bool) -> Result<Self> {
             let dir = tempfile::tempdir()?;
-            let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("ws.db"))).await?);
+            let store =
+                Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("ws.db")).await?).await?);
             let actor = store.create_session("desktop", None).await?.0.id;
             let invite = store.issue_connect_invite(actor, now() + 300, false, remote).await?.unwrap();
             let server_id = Uuid::new_v4();

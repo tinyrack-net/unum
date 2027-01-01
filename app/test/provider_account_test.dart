@@ -36,6 +36,34 @@ TRSelect<String> _models(WidgetTester t) => t.widget<TRSelect<String>>(modelSele
 void main() {
   final l = lookupAppLocalizations(const Locale('en'));
 
+  testWidgets('compact Add provider consumes Back above the model category', (t) async {
+    await _open(t, _configured(), size: const Size(390, 844));
+    final picker = find.byKey(const ValueKey('provider-search'));
+    final context = t.element(picker);
+    final route = ModalRoute.of(context)!;
+    // Only pageless root routes are armed by overlayHistory on compact web.
+    expect(route.settings, isNot(isA<Page>()));
+    final root = Navigator.of(context, rootNavigator: true);
+    expect(route.navigator, same(root));
+    Future<void> back() async {
+      await root.maybePop();
+      await t.pumpAndSettle();
+    }
+
+    await choose(t, 'custom');
+    await t.enterText(find.byType(EditableText).first, 'Draft');
+    await t.pumpAndSettle();
+    await back();
+    await press(t, 'Cancel');
+    expect(find.text('Draft'), findsOneWidget);
+    await back();
+    await press(t, 'Discard');
+    expect(picker, findsOneWidget);
+    expect(route.isCurrent, isTrue);
+    await back();
+    expect(headerAction('Add provider'), findsOneWidget);
+  });
+
   testWidgets('the picker groups providers, filters by name and keeps Custom last', (t) async {
     await _open(t, _configured());
     final rows = find.byType(TRNavigationRow);

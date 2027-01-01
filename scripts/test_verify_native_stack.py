@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import mock_llm
+import native_integration
 import native_stack as native
 
 
@@ -38,7 +39,8 @@ class NativeStack(unittest.TestCase):
         self.log = io.BytesIO()
         self.env = dict(os.environ, UNUM_TEST_TRANSPORT='native', UNUM_TEST_SERVER=sys.executable,
                         UNUM_TEST_WEB=str(self.web), UNUM_TEST_ROOT=str(self.work),
-                        DATABASE_URL='wrong', CORE_SETUP_CODE='wrong', VAULT_KEY_FILE='wrong',
+                        DATABASE_URL='wrong', HUB_DATABASE_URL='wrong', VAULT_DATABASE_URL='wrong',
+                        CAPSULE_DB_KEY_FILE='wrong', CORE_SETUP_CODE='wrong', NATIVE_PG_ROOT=str(self.root / 'pg'), VAULT_KEY_FILE='wrong',
                         LLM_API_KEY='wrong', HTTP_PROXY='wrong', MCP_TEST_URL='wrong',
                         TEST_SITE_LOCAL='wrong', MOCK_LLM_PORT='wrong', PRIVATE_VALUE='wrong',
                         UV_CACHE_DIR=str(self.root / 'uv'), ANDROID_HOME=str(self.root / 'sdk'),
@@ -46,6 +48,36 @@ class NativeStack(unittest.TestCase):
 
     def stack(self, name, ident=None):
         return native.stack(name, ident or name, self.root, self.env, self.log)
+
+    def peer(self, ident):
+        # Mock only socket presence. No running DB, credentials or external files.
+        fixture = self.root / 'pg' / ident
+        fixture.mkdir(parents=True)
+        (fixture / 'port').write_text('54321', encoding='ascii')
+        self.enterContext(patch.object(Path, 'is_socket', return_value=True))
+        return fixture
+
+    def test_native_postgres_is_required_and_single_use(self):
+        with self.assertRaisesRegex(ValueError, 'NATIVE_PG_ROOT'):
+            native._postgres({'DATABASE_URL': 'wrong'}, 'queue')
+        with self.assertRaises(ValueError):
+            native._postgres(self.env, 'queue')
+        fixture = self.peer('queue')
+        with patch.object(Path, 'is_socket', return_value=False), self.assertRaises(ValueError):
+            native._postgres(self.env, 'queue')
+        self.assertFalse((fixture / 'claimed').exists())
+        native._postgres(self.env, 'queue')
+        with self.assertRaises(FileExistsError):
+            native._postgres(self.env, 'queue')
+
+    def test_native_plan_and_build_isolation(self):
+        with patch.dict(os.environ, NATIVE_PG_ROOT='wrong', CAPSULE_DB_KEY_FILE='wrong'):
+            build = native_integration.environment()
+        self.assertNotIn('NATIVE_PG_ROOT', build)
+        self.assertNotIn('CAPSULE_DB_KEY_FILE', build)
+        for name in ('mock-envd', 'queue'):
+            self.assertIn('PostgreSQL', native_integration.describe(name))
+        self.assertNotIn('PostgreSQL', native_integration.describe('ui-models'))
 
     def test_static_parallel_and_cleanup(self):
         del self.env['UNUM_TEST_SERVER']
@@ -70,19 +102,29 @@ class NativeStack(unittest.TestCase):
     def test_native_contract_and_minimum_fixtures(self):
         before = self.env.copy()
         for name, expected in [('vault', []), ('mock-envd', ['mock_llm']), ('queue', ['mock_llm']),
-                               ('mcp-refresh', ['mcp_test_server']), ('ui-drop', []),
+                               ('mcp-refresh', ['mcp_test_server']), ('ui-drop', ['mock_llm']),
                                ('ui-mcp', ['mock_llm', 'mcp_test_server']),
                                ('ui-history', ['mock_llm'])]:
             with self.subTest(name=name), patch.object(native, '_start', return_value='45001') as start:
+                self.peer(name)
                 with self.stack(name) as child:
                     calls = start.call_args_list
                     self.assertEqual([c.args[3] for c in calls], [*expected, 'unum-server'])
                     for call in calls:
                         service = call.args[2]
-                        for key in ('PRIVATE_VALUE', 'HTTP_PROXY', 'DATABASE_URL', 'VAULT_KEY_FILE',
+                        for key in ('PRIVATE_VALUE', 'HTTP_PROXY', 'NATIVE_PG_ROOT', 'VAULT_KEY_FILE',
                                     'UV_CACHE_DIR', 'ANDROID_HOME', 'UNUM_TEST_SERVER'):
                             self.assertNotIn(key, service)
                         self.assertNotIn('wrong', service.values())
+                    for key, role in [('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'),
+                                      ('VAULT_DATABASE_URL', 'vault')]:
+                        url = calls[-1].args[2][key]
+                        self.assertTrue(url.startswith(f'postgres://{role}@localhost:54321/{role}?host='))
+                        self.assertNotIn(key, child)
+                        for call in calls[:-1]:
+                            self.assertNotIn(key, call.args[2])
+                    self.assertNotIn('NATIVE_PG_ROOT', child)
+                    self.assertNotIn('CAPSULE_DB_KEY_FILE', calls[-1].args[2])
                     for call in calls[:-1]:
                         self.assertNotIn('LLM_API_KEY', call.args[2])
                         argv = call.args[4]
@@ -104,6 +146,7 @@ class NativeStack(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux desktop runtime')
     def test_short_private_webkit_runtime(self):
+        self.peer('desktop-linux')
         with patch.object(native, '_start', return_value='45123'), self.stack('desktop-linux') as child:
             runtime = Path(child['XDG_RUNTIME_DIR'])
             self.assertLess(len(str(runtime)), 30)
@@ -118,6 +161,7 @@ class NativeStack(unittest.TestCase):
             self.assertGreater(server.server_port, 0)
 
     def test_failure_after_real_fixture_reaps_it(self):
+        self.peer('queue')
         start = native._start
         ports = []
 
@@ -137,6 +181,7 @@ class NativeStack(unittest.TestCase):
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_server_stdout_is_private_and_drained(self):
+        self.peer('vault')
         script = '''
 import http.server
 import socketserver

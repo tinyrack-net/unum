@@ -13,7 +13,7 @@ from threading import Event
 
 from integration_resources import requirements
 from verify_lock import lease
-from verify_host import native
+from verify_host import native, postgres_fixture
 
 STAMP = Path('out/flutter-inputs')
 
@@ -36,12 +36,6 @@ def flutter_inputs():
     return h.hexdigest()
 
 
-def server_test(cmd):
-    return cmd[:2] == ['flutter', 'test'] and (
-        not any(x.startswith('test/') for x in cmd[2:]) or 'test/local_server_test.dart' in cmd
-    )
-
-
 def resources(cmd):
     if cmd[0] == 'scripts/integration.py':
         names = {t.partition('*')[0] for t in cmd[1:]}
@@ -49,8 +43,6 @@ def resources(cmd):
             requirements(name).native_envd or requirements(name).native_module for name in names)
         flutter = names & {'--full', 'desktop-linux', 'desktop-windows'}
         return (('rust',) if rust else ()) + (('flutter',) if flutter else ())
-    if server_test(cmd):
-        return ('rust', 'flutter')
     if cmd[:2] == ['cargo', 'fmt']:
         return ()
     if cmd[0] == 'cargo' or cmd[3:4] in (['scripts/test_accounts.py'], ['scripts/mock_oidc.py']):
@@ -86,15 +78,15 @@ def execute(plan, metrics, *, quick=False, serial=False):
                 if quick and inputs and STAMP.is_file() and STAMP.read_bytes() == inputs.encode():
                     cmd.append('--no-pub')
                 argv, extra = native(cmd)
+                if (cmd[:2] == ['cargo', 'test'] and not os.environ.get('UNUM_TEST_CLUSTER_URL')
+                        and any(x in cmd for x in ('--workspace', 'unum-core', 'vault', 'env-hub', 'browser-hub'))):
+                    argv = postgres_fixture(argv, os.environ)
                 if argv[:2] == ['docker', 'compose'] and '--env-file' in argv:
                     tmp = stack.enter_context(tempfile.TemporaryDirectory())
                     empty = Path(tmp).resolve() / 'empty.env'
                     empty.touch()
                     extra['ENV_FILE'] = str(empty)
                     argv[argv.index('--env-file') + 1] = str(empty)
-                if server_test(cmd):
-                    server = 'unum-server.exe' if os.name == 'nt' else 'unum-server'
-                    extra['UNUM_TEST_SERVER'] = str((Path(os.getenv('CARGO_TARGET_DIR') or 'target') / 'debug' / server).resolve())
                 env = dict(os.environ, **extra) if extra else None
                 if cmd[3:4] in (['scripts/test_accounts.py'], ['scripts/mock_oidc.py']):
                     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
@@ -119,7 +111,7 @@ def execute(plan, metrics, *, quick=False, serial=False):
     build = next((i for i, (_, cmd) in enumerate(plan) if cmd[:2] == ['cargo', 'build']), None)
     if build is not None:
         end = max(i for i, (_, cmd) in enumerate(plan)
-                  if cmd[0] == 'cargo' or server_test(cmd) or cmd[3:4] in (['scripts/test_accounts.py'], ['scripts/mock_oidc.py'])) + 1
+                  if cmd[0] == 'cargo' or cmd[3:4] in (['scripts/test_accounts.py'], ['scripts/mock_oidc.py'])) + 1
         status = chain(plan[:build])
         if status:
             return status

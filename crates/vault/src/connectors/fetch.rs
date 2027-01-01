@@ -4,31 +4,109 @@ use crate::{ApiError, App, SecretKind, Vault, store::Opened};
 use axum::http::{HeaderMap, StatusCode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
-use unum_proto::runtime::{Fetch, FetchResult};
+use tokio::time::Instant;
+use unum_proto::runtime::{FETCH_INLINE_BYTES, Fetch, FetchResult, ResourcePolicy, RuntimeFault};
 use uuid::Uuid;
 
 fn invalid(reason: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, reason.into())
 }
-fn limit(req: &Fetch) -> Duration {
-    Duration::from_millis(req.timeout_ms.unwrap_or(20000).min(20000))
+fn limit(req: &Fetch, policy: ResourcePolicy) -> Duration {
+    Duration::from_millis(Http::timeout_ms(req.timeout_ms, policy))
 }
 fn timeout(_: tokio::time::error::Elapsed) -> ApiError {
     ApiError(StatusCode::GATEWAY_TIMEOUT, "fetch timed out".into())
 }
-fn upstream(error: reqwest::Error) -> ApiError {
-    ApiError(StatusCode::BAD_GATEWAY, format!("{:#}", anyhow::Error::new(error.without_url())))
+// ApiError stores only a status and a private reason. Reserve exact local pairs;
+// never include request data, provider messages or reqwest source text in them.
+const CONNECT_FAILED: &str = "fetch connection failed";
+const TRANSPORT: &str = "fetch transport failed";
+const READ_INTERRUPTED: &str = "fetch response read interrupted";
+
+enum Stage {
+    Send,
+    Read,
+}
+
+fn upstream(error: reqwest::Error, stage: Stage) -> ApiError {
+    if error.is_builder() {
+        return invalid("invalid fetch request");
+    }
+    if error.is_timeout() {
+        let reason = if error.is_connect() { "fetch connect timed out" } else { "fetch timed out" };
+        return ApiError(StatusCode::GATEWAY_TIMEOUT, reason.into());
+    }
+    let reason = match stage {
+        Stage::Send if error.is_connect() => CONNECT_FAILED,
+        Stage::Send => TRANSPORT,
+        Stage::Read => READ_INTERRUPTED,
+    };
+    ApiError(StatusCode::BAD_GATEWAY, reason.into())
+}
+
+impl ApiError {
+    pub fn fetch_fault(&self, ms: u64, policy: ResourcePolicy) -> Option<RuntimeFault> {
+        if self.0 == StatusCode::BAD_GATEWAY {
+            let code = match self.1.as_str() {
+                CONNECT_FAILED => "FETCH_CONNECT_FAILED",
+                TRANSPORT => "FETCH_TRANSPORT",
+                READ_INTERRUPTED => "FETCH_READ_INTERRUPTED",
+                _ => return None,
+            };
+            return Some(RuntimeFault { code: code.into(), actual: None, limit: None, unit: None });
+        }
+        let (code, actual, limit, unit) = match (self.0, self.1.as_str()) {
+            (StatusCode::GATEWAY_TIMEOUT, "fetch timed out") => ("FETCH_TIMEOUT", None, ms, "ms"),
+            (StatusCode::GATEWAY_TIMEOUT, "fetch connect timed out") => {
+                ("FETCH_TIMEOUT", None, ms.min(policy.connect_seconds * 1000), "ms")
+            }
+            (StatusCode::PAYLOAD_TOO_LARGE, reason) => {
+                let actual = reason.strip_prefix("inline response bytes: ")?.parse::<u64>().ok()?;
+                if actual <= FETCH_INLINE_BYTES as u64 {
+                    return None;
+                }
+                ("FETCH_RESPONSE_LIMIT", Some(actual), FETCH_INLINE_BYTES as u64, "bytes")
+            }
+            _ => return None,
+        };
+        Some(RuntimeFault { code: code.into(), actual, limit: Some(limit), unit: Some(unit.into()) })
+    }
 }
 
 /// Plain HTTP capability: no store, keys or access to the Vault.
 #[derive(Clone, Copy, Default)]
 pub struct Http;
 impl Http {
-    pub async fn fetch(&self, req: &Fetch) -> Result<FetchResult, ApiError> {
-        fetch(None, req).await
+    pub fn timeout_ms(requested: Option<u64>, policy: ResourcePolicy) -> u64 {
+        let max = policy.fetch_seconds * 1000;
+        requested.unwrap_or(max).min(max)
     }
-    pub async fn download(&self, req: &Fetch) -> Result<axum::body::Body, ApiError> {
-        download(None, req).await
+    /// A zero policy disables the cap; an expired caller deadline stays expired.
+    pub fn transfer_ms(requested: Option<u64>, policy: ResourcePolicy) -> Option<u64> {
+        let cap = (policy.transfer_seconds != 0).then(|| policy.transfer_seconds.saturating_mul(1000));
+        requested.into_iter().chain(cap).min()
+    }
+    pub async fn fetch(&self, req: &Fetch, policy: ResourcePolicy) -> Result<FetchResult, ApiError> {
+        fetch(None, req, policy).await
+    }
+    pub async fn stream(
+        &self,
+        req: &Fetch,
+        policy: ResourcePolicy,
+    ) -> Result<(FetchResult, axum::body::Body), ApiError> {
+        stream(None, req, policy, None, None).await
+    }
+    /// Send the one-shot request body authorized by Core.
+    pub async fn upload(
+        &self,
+        req: &Fetch,
+        policy: ResourcePolicy,
+        body: reqwest::Body,
+    ) -> Result<(FetchResult, axum::body::Body), ApiError> {
+        stream(None, req, policy, Some(body), None).await
+    }
+    pub async fn download(&self, req: &Fetch, policy: ResourcePolicy) -> Result<axum::body::Body, ApiError> {
+        download(None, req, policy).await
     }
 }
 pub struct AuthenticatedHttp<'a>(&'a App);
@@ -38,15 +116,42 @@ impl Http {
     }
 }
 impl AuthenticatedHttp<'_> {
-    pub async fn fetch(&self, req: &Fetch) -> Result<FetchResult, ApiError> {
-        fetch(Some(self.0), req).await
+    pub async fn fetch(&self, req: &Fetch, policy: ResourcePolicy) -> Result<FetchResult, ApiError> {
+        fetch(Some(self.0), req, policy).await
     }
-    pub async fn download(&self, req: &Fetch) -> Result<axum::body::Body, ApiError> {
-        download(Some(self.0), req).await
+    pub async fn stream(
+        &self,
+        req: &Fetch,
+        policy: ResourcePolicy,
+    ) -> Result<(FetchResult, axum::body::Body), ApiError> {
+        stream(Some(self.0), req, policy, None, None).await
+    }
+    /// Send the one-shot request body authorized by Core.
+    pub async fn upload(
+        &self,
+        req: &Fetch,
+        policy: ResourcePolicy,
+        body: reqwest::Body,
+    ) -> Result<(FetchResult, axum::body::Body), ApiError> {
+        stream(Some(self.0), req, policy, Some(body), None).await
+    }
+    /// Signal after binding validation and recording, before waiting for
+    /// the guest's first bytes. Core keeps the credential edit guard until then.
+    pub async fn upload_ready(
+        &self,
+        req: &Fetch,
+        policy: ResourcePolicy,
+        body: reqwest::Body,
+        ready: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<(FetchResult, axum::body::Body), ApiError> {
+        stream(Some(self.0), req, policy, Some(body), Some(ready)).await
+    }
+    pub async fn download(&self, req: &Fetch, policy: ResourcePolicy) -> Result<axum::body::Body, ApiError> {
+        download(Some(self.0), req, policy).await
     }
 }
-async fn fetch(app: Option<&App>, req: &Fetch) -> Result<FetchResult, ApiError> {
-    tokio::time::timeout(limit(req), send(app, req)).await.map_err(timeout)?
+async fn fetch(app: Option<&App>, req: &Fetch, policy: ResourcePolicy) -> Result<FetchResult, ApiError> {
+    tokio::time::timeout(limit(req, policy), send(app, req, policy)).await.map_err(timeout)?
 }
 fn target(req: &Fetch) -> Result<reqwest::Url, ApiError> {
     let url = reqwest::Url::parse(&req.url).map_err(|e| invalid(&e.to_string()))?;
@@ -58,24 +163,81 @@ fn target(req: &Fetch) -> Result<reqwest::Url, ApiError> {
     }
     Ok(url)
 }
-async fn download(app: Option<&App>, req: &Fetch) -> Result<axum::body::Body, ApiError> {
-    let (response, guard) = tokio::time::timeout(limit(req), request(app, req)).await.map_err(timeout)??;
+#[derive(Clone, Copy, Default)]
+struct BodyLimits {
+    deadline: Option<Instant>,
+    idle: Option<Duration>,
+}
+
+async fn bounded<T>(deadline: Option<Instant>, work: impl Future<Output = T>) -> Result<T, ApiError> {
+    let Some(end) = deadline else { return Ok(work.await) };
+    // A buffered chunk must not defeat a deadline that expired during backpressure.
+    if Instant::now() >= end {
+        return Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "fetch timed out".into()));
+    }
+    tokio::time::timeout_at(end, work).await.map_err(timeout)
+}
+
+async fn open_stream(
+    app: Option<&App>,
+    req: &Fetch,
+    policy: ResourcePolicy,
+    upload: Option<reqwest::Body>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(reqwest::Response, RawGuard, BodyLimits), ApiError> {
+    let start = Instant::now();
+    let deadline =
+        Http::transfer_ms(req.timeout_ms, policy).and_then(|ms| start.checked_add(Duration::from_millis(ms)));
+    // Only Core knows when a streaming producer sends Finish. It starts the
+    // upload's response-header timer then, not while the body is in flight.
+    let headers = upload.is_none().then(|| start + Duration::from_secs(policy.fetch_seconds));
+    let end = headers.into_iter().chain(deadline).min();
+    let (response, guard) = bounded(end, request(app, req, policy, upload, ready)).await??;
+    Ok((response, guard, BodyLimits { deadline, idle: None }))
+}
+async fn stream(
+    app: Option<&App>,
+    req: &Fetch,
+    policy: ResourcePolicy,
+    upload: Option<reqwest::Body>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(FetchResult, axum::body::Body), ApiError> {
+    let (response, guard, limits) = open_stream(app, req, policy, upload, ready).await?;
+    let head = response_head(req, &response, &guard);
+    Ok((head, guarded_body(response, guard, limits)))
+}
+async fn download(
+    app: Option<&App>,
+    req: &Fetch,
+    policy: ResourcePolicy,
+) -> Result<axum::body::Body, ApiError> {
+    let (response, guard, mut limits) = open_stream(app, req, policy, None, None).await?;
     if !response.status().is_success() {
         return Err(ApiError(
             StatusCode::BAD_GATEWAY,
             format!("download returned HTTP {}", response.status()),
         ));
     }
-    use futures::StreamExt;
-    let stream = response.bytes_stream().map(Some).chain(futures::stream::once(async { None }));
-    let mut pending = Vec::new();
-    let stream = stream.map(move |chunk| -> Result<Vec<u8>, ApiError> {
-        let Some(chunk) = chunk else {
-            return Ok(std::mem::take(&mut pending));
+    // Core times bridge reads itself. Downloads have no bridge.
+    limits.idle = Some(Duration::from_secs(policy.read_idle_seconds));
+    Ok(guarded_body(response, guard, limits))
+}
+fn guarded_body(response: reqwest::Response, guard: RawGuard, limits: BodyLimits) -> axum::body::Body {
+    let state = Some((response, guard, Vec::new()));
+    let stream = futures::stream::try_unfold(state, move |state| async move {
+        let Some((mut response, guard, mut pending)) = state else {
+            return Ok::<_, ApiError>(None);
         };
-        guard.chunk(&mut pending, &chunk.map_err(upstream)?)
+        let idle = limits.idle.map(|duration| Instant::now() + duration);
+        let end = limits.deadline.into_iter().chain(idle).min();
+        let chunk = bounded(end, response.chunk()).await?.map_err(|e| upstream(e, Stage::Read))?;
+        let Some(chunk) = chunk else {
+            return Ok(Some((pending, None)));
+        };
+        let bytes = guard.chunk(&mut pending, &chunk)?;
+        Ok(Some((bytes, Some((response, guard, pending)))))
     });
-    Ok(axum::body::Body::from_stream(stream))
+    axum::body::Body::from_stream(stream)
 }
 
 /// Exact raw field values only. No inference about transformed upstream content.
@@ -267,6 +429,7 @@ fn prepare(
     req: &Fetch,
     url: reqwest::Url,
     secrets: &BTreeMap<Uuid, Opened>,
+    upload: Option<reqwest::Body>,
 ) -> Result<reqwest::Request, ApiError> {
     let get =
         |name: &str| secrets.get(&alias(req, name)?).ok_or_else(|| invalid("Vault credential unavailable"));
@@ -279,12 +442,14 @@ fn prepare(
     let headers = request_headers(req, &url, &secret_headers)?;
     let mut request =
         client.request(req.method.parse().map_err(|_| invalid("invalid HTTP method"))?, url).headers(headers);
-    if let Some(x) = &req.secret_body {
+    if let Some(body) = upload {
+        request = request.body(body);
+    } else if let Some(x) = &req.secret_body {
         request = request.body(eval.eval(x).map_err(expression_error)?);
     } else if let Some(body) = &req.body {
         request = request.body(body.clone());
     }
-    let mut request = request.build().map_err(upstream)?;
+    let mut request = request.build().map_err(|_| invalid("invalid fetch request"))?;
     if let Some(name) = &req.sign {
         let s = get(name)?;
         if s.kind != SecretKind::ApiToken {
@@ -294,7 +459,27 @@ fn prepare(
     }
     Ok(request)
 }
-async fn request(app: Option<&App>, req: &Fetch) -> Result<(reqwest::Response, RawGuard), ApiError> {
+async fn request(
+    app: Option<&App>,
+    req: &Fetch,
+    policy: ResourcePolicy,
+    upload: Option<reqwest::Body>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(reqwest::Response, RawGuard), ApiError> {
+    if req.upload.is_some() != upload.is_some() {
+        return Err(invalid("upload handle and streaming body must be supplied together"));
+    }
+    if upload.is_some() {
+        if matches!(req.method.as_str(), "GET" | "HEAD") {
+            return Err(invalid("GET and HEAD do not support uploads"));
+        }
+        if req.body.is_some() || req.secret_body.is_some() {
+            return Err(invalid("upload conflicts with body or secret_body"));
+        }
+        if req.sign.is_some() {
+            return Err(invalid("SigV4 does not support streaming uploads"));
+        }
+    }
     let url = target(req)?;
     if app.is_none() && req.uses_secrets() {
         return Err(invalid("Vault required for credentials"));
@@ -316,10 +501,11 @@ async fn request(app: Option<&App>, req: &Fetch) -> Result<(reqwest::Response, R
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(limit(req))
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(policy.connect_seconds))
         .build()
-        .map_err(upstream)?;
-    let outgoing = prepare(&client, req, url, &secrets)?;
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "fetch client unavailable".into()))?;
+    let outgoing = prepare(&client, req, url, &secrets, upload)?;
     if let Some(app) = app {
         for id in secrets.keys() {
             app.store.record_use(*id, "fetch", &outgoing.url().origin().ascii_serialization()).await?;
@@ -330,7 +516,10 @@ async fn request(app: Option<&App>, req: &Fetch) -> Result<(reqwest::Response, R
         guard.add(s);
     }
     drop(secrets);
-    let response = client.execute(outgoing).await.map_err(upstream)?;
+    if let Some(ready) = ready {
+        ready.send(()).map_err(|_| invalid("upload cancelled"))?;
+    }
+    let response = client.execute(outgoing).await.map_err(|e| upstream(e, Stage::Send))?;
     if req.redirect == "error" && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
         return Err(invalid("HTTP redirect disallowed"));
     }
@@ -366,28 +555,52 @@ fn response_headers(map: &HeaderMap) -> BTreeMap<String, String> {
         .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_owned())))
         .collect()
 }
-async fn send(app: Option<&App>, req: &Fetch) -> Result<FetchResult, ApiError> {
-    let (mut response, guard) = request(app, req).await?;
+fn response_head(req: &Fetch, response: &reqwest::Response, guard: &RawGuard) -> FetchResult {
     let status = response.status().as_u16();
     let status_text = response.status().canonical_reason().unwrap_or_default().to_owned();
     let url = response.url().to_string();
     let mut headers = response_headers(response.headers());
     headers.retain(|_, v| !guard.contains(v.as_bytes()));
-    let mut data = vec![];
-    while let Some(chunk) = response.chunk().await.map_err(upstream)? {
-        if data.len() + chunk.len() > 512 * 1024 {
-            return Err(invalid("inline response exceeds 512 KiB; use save_to"));
-        }
-        data.extend_from_slice(&chunk);
+    FetchResult {
+        status,
+        body: String::new(),
+        binary: req.binary,
+        status_text,
+        url,
+        headers,
+        redirected: false,
     }
+}
+async fn send(app: Option<&App>, req: &Fetch, policy: ResourcePolicy) -> Result<FetchResult, ApiError> {
+    let (response, guard) = request(app, req, policy, None, None).await?;
+    let mut result = response_head(req, &response, &guard);
+    let data = inline_body(response).await?;
     guard.check(&data)?;
     use base64::Engine;
-    let body = if req.binary {
+    result.body = if req.binary {
         base64::engine::general_purpose::STANDARD.encode(data)
     } else {
         String::from_utf8(data).map_err(|_| invalid("response is not UTF-8; use binary or save_to"))?
     };
-    Ok(FetchResult { status, body, binary: req.binary, status_text, url, headers, redirected: false })
+    Ok(result)
+}
+async fn inline_body(mut response: reqwest::Response) -> Result<Vec<u8>, ApiError> {
+    let check = |actual: u64| {
+        if actual > FETCH_INLINE_BYTES as u64 {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, format!("inline response bytes: {actual}")));
+        }
+        Ok(())
+    };
+    // Body size hint, not the raw Content-Length (HEAD may describe a larger GET).
+    if let Some(size) = response.content_length() {
+        check(size)?;
+    }
+    let mut data = vec![];
+    while let Some(chunk) = response.chunk().await.map_err(|e| upstream(e, Stage::Read))? {
+        check(data.len() as u64 + chunk.len() as u64)?;
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
 }
 fn resource_matches(resource: &str, url: &reqwest::Url) -> bool {
     let Ok(base) = reqwest::Url::parse(resource) else { return false };
@@ -543,8 +756,11 @@ async fn fetch_http_response_and_transport_errors() -> anyhow::Result<()> {
     let server = tokio::spawn(async move {
         for (status, mime, body) in [
             (403, "Content-Type: application/rss+xml\r\n", "<rss/>"),
+            (429, "Retry-After: 3\r\nSet-Cookie: hidden\r\n", "later"),
+            (429, "", "later"),
             (200, "", "no type"),
             (200, "Content-Type: application/octet-stream\r\n", "bytes"),
+            (0, "", ""), // Disconnect before sending headers.
         ] {
             let (mut stream, _) = listener.accept().await?;
             let mut buf = [0; 2048];
@@ -555,21 +771,40 @@ async fn fetch_http_response_and_transport_errors() -> anyhow::Result<()> {
                 anyhow::ensure!(n > 0);
                 len += n;
             }
+            if status == 0 {
+                break;
+            }
             stream.write_all(format!("HTTP/1.1 {status} Test\r\n{mime}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
         }
         anyhow::Ok(())
     });
-    let reply = Http.fetch(&req).await?;
+    let reply = Http.fetch(&req, ResourcePolicy::default()).await?;
     assert_eq!((reply.status, reply.body.as_str()), (403, "<rss/>"));
-    assert_eq!(Http.fetch(&req).await?.body, "no type");
+    let (head, body) = Http.stream(&req, ResourcePolicy::default()).await?;
+    assert_eq!(head.status, 429);
+    assert!(head.body.is_empty());
+    assert_eq!(head.url, req.url);
+    assert_eq!(head.headers["retry-after"], "3");
+    assert!(!head.headers.contains_key("set-cookie"));
+    assert_eq!(&axum::body::to_bytes(body, 5).await?[..], b"later");
+    let policy = ResourcePolicy::default();
+    let denied = Http.download(&req, policy).await.unwrap_err();
+    assert_eq!(denied.0, StatusCode::BAD_GATEWAY);
+    assert!(denied.fetch_fault(17, policy).is_none());
+    assert_eq!(Http.fetch(&req, ResourcePolicy::default()).await?.body, "no type");
     req.binary = true;
-    assert_eq!(Http.fetch(&req).await?.body, "Ynl0ZXM=");
+    assert_eq!(Http.fetch(&req, ResourcePolicy::default()).await?.body, "Ynl0ZXM=");
+    let disconnected = Http.fetch(&req, policy).await.unwrap_err();
+    assert_eq!(disconnected.fetch_fault(17, policy).unwrap().code, "FETCH_TRANSPORT");
     server.await??;
-    let error = Http.fetch(&req).await.unwrap_err();
+    let error = Http.fetch(&req, ResourcePolicy::default()).await.unwrap_err();
     assert_eq!(error.0, StatusCode::BAD_GATEWAY);
-    assert!(error.1.contains(": ") && !error.1.contains("query-marker"), "{error}");
+    assert!(!error.1.contains("query-marker"));
+    let fault = error.fetch_fault(17, policy).unwrap();
+    assert_eq!(fault.code, "FETCH_CONNECT_FAILED");
+    assert_eq!((fault.actual, fault.limit, fault.unit), (None, None, None));
     req.secret_headers.insert("X-Key".into(), serde_json::json!({"ref":"a","field":"token"}));
-    assert!(Http.fetch(&req).await.unwrap_err().1.contains("require HTTPS"));
+    assert!(Http.fetch(&req, ResourcePolicy::default()).await.unwrap_err().1.contains("require HTTPS"));
     Ok(())
 }
 
@@ -605,19 +840,19 @@ mod protected_tests {
         let url = target(&req).unwrap();
         let client = reqwest::Client::new();
         assert!(referenced(&req).unwrap().is_empty());
-        let plain = prepare(&client, &req, url.clone(), &BTreeMap::new()).unwrap();
+        let plain = prepare(&client, &req, url.clone(), &BTreeMap::new(), None).unwrap();
         assert!(!plain.headers().contains_key("authorization"));
         req.secret_headers
             .insert("Authorization".into(), json!({"concat":["Bearer ",{"ref":"a","field":"token"}]}));
         req.secret_body = Some(json!({"json":{"k":{"ref":"a","field":"token"}}}));
         assert_eq!(referenced(&req).unwrap(), BTreeSet::from([Uuid::nil()]));
         let secrets = BTreeMap::from([(Uuid::nil(), fixture(SecretKind::ApiToken))]);
-        let out = prepare(&client, &req, url.clone(), &secrets).unwrap();
+        let out = prepare(&client, &req, url.clone(), &secrets, None).unwrap();
         assert!(out.headers()["authorization"].is_sensitive());
         assert_eq!(out.headers()["authorization"], "Bearer fixture value");
         assert_eq!(out.body().unwrap().as_bytes().unwrap(), br#"{"k":"fixture value"}"#);
         req.headers.insert("authorization".into(), "duplicate".into());
-        assert!(prepare(&client, &req, url, &secrets).is_err());
+        assert!(prepare(&client, &req, url, &secrets, None).is_err());
         req.secret_body = Some(json!({"ref":Uuid::nil().to_string(),"field":"token"}));
         assert!(referenced(&req).is_err());
         req.secret_body = None;
@@ -635,12 +870,12 @@ mod protected_tests {
         let secrets = BTreeMap::from([(Uuid::nil(), api)]);
         let client = reqwest::Client::new();
         req.secret_body = Some(json!({"ref":"a","field":"token"}));
-        let plain = prepare(&client, &req, target(&req).unwrap(), &secrets).unwrap();
+        let plain = prepare(&client, &req, target(&req).unwrap(), &secrets, None).unwrap();
         assert!(!plain.headers().contains_key("authorization"));
         req.secret_body = None;
         req.sign = Some("a".into());
         assert_eq!(referenced(&req).unwrap(), BTreeSet::from([Uuid::nil()]));
-        let signed = prepare(&client, &req, target(&req).unwrap(), &secrets).unwrap();
+        let signed = prepare(&client, &req, target(&req).unwrap(), &secrets, None).unwrap();
         assert!(signed.headers()["authorization"].is_sensitive());
     }
 
@@ -687,14 +922,186 @@ mod protected_tests {
     }
 
     #[tokio::test]
+    async fn stream_filters_metadata_and_blocks_split_credentials() {
+        let mut guard = RawGuard::default();
+        guard.add(&fixture(SecretKind::OAuth));
+        let chunks = futures::stream::iter([Ok::<_, std::io::Error>(&b"synth"[..]), Ok(&b"etic"[..])]);
+        let response = axum::http::Response::builder()
+            .header("etag", "synthetic")
+            .body(reqwest::Body::wrap_stream(chunks))
+            .unwrap()
+            .into();
+        assert!(!response_head(&fetch_spec(), &response, &guard).headers.contains_key("etag"));
+        let body = guarded_body(response, guard, BodyLimits::default());
+        let error = body_error(body).await;
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(error.fetch_fault(17, ResourcePolicy::default()).is_none());
+    }
+
+    async fn body_error(body: axum::body::Body) -> ApiError {
+        let error = axum::body::to_bytes(body, 64).await.unwrap_err();
+        anyhow::Error::new(error)
+            .chain()
+            .find_map(|e| e.downcast_ref::<ApiError>())
+            .map(|e| ApiError(e.0, e.1.clone()))
+            .expect("ApiError in axum source chain")
+    }
+
+    #[tokio::test]
+    async fn interrupted_body_is_not_a_guard_failure() {
+        let response = || {
+            let chunks =
+                futures::stream::iter([Ok(&b"partial"[..]), Err(std::io::Error::other("query-marker"))]);
+            axum::http::Response::new(reqwest::Body::wrap_stream(chunks)).into()
+        };
+        let inline = inline_body(response()).await.unwrap_err();
+        let streamed = body_error(guarded_body(response(), RawGuard::default(), BodyLimits::default())).await;
+        for error in [inline, streamed] {
+            assert!(!error.1.contains("query-marker"));
+            assert_eq!(
+                error.fetch_fault(17, ResourcePolicy::default()).unwrap().code,
+                "FETCH_READ_INTERRUPTED"
+            );
+        }
+    }
+
+    #[test]
+    fn transfer_cap_is_independent_of_headers() {
+        let uncapped = ResourcePolicy { fetch_seconds: 1, transfer_seconds: 0, ..Default::default() };
+        assert_eq!(Http::transfer_ms(None, uncapped), None);
+        assert_eq!(Http::transfer_ms(Some(7000), uncapped), Some(7000));
+        let capped = ResourcePolicy { transfer_seconds: 5, ..uncapped };
+        assert_eq!(Http::transfer_ms(None, capped), Some(5000));
+        assert_eq!(Http::transfer_ms(Some(7000), capped), Some(5000));
+        assert_eq!(Http::transfer_ms(Some(3000), capped), Some(3000));
+        assert_eq!(Http::transfer_ms(Some(0), capped), Some(0));
+    }
+
+    #[tokio::test]
+    async fn body_times_out_on_idle_or_expired_transfer_even_with_buffered_data() {
+        let stalled = futures::stream::pending::<Result<&'static str, std::io::Error>>();
+        let response = axum::http::Response::new(reqwest::Body::wrap_stream(stalled)).into();
+        let idle = BodyLimits { idle: Some(Duration::from_millis(5)), deadline: None };
+        let body = guarded_body(response, RawGuard::default(), idle);
+        let error = tokio::time::timeout(Duration::from_secs(2), body_error(body)).await.unwrap();
+        assert_eq!(error.0, StatusCode::GATEWAY_TIMEOUT);
+
+        let response = axum::http::Response::new(reqwest::Body::from("ready")).into();
+        let expired = BodyLimits { deadline: Some(Instant::now()), idle: None };
+        let body = guarded_body(response, RawGuard::default(), expired);
+        assert_eq!(body_error(body).await.0, StatusCode::GATEWAY_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn upload_streams_both_ways() -> anyhow::Result<()> {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut req: Fetch = serde_json::from_value(json!({
+            "url": format!("http://{}/", listener.local_addr()?), "method":"PUT"
+        }))?;
+        req.upload = Some(7);
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::put(|body: axum::body::Body| async move {
+                (StatusCode::CREATED, [("set-cookie", "hidden")], body)
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let chunks = futures::stream::iter([Ok::<_, std::io::Error>("first"), Ok("second")]);
+        let body = reqwest::Body::wrap_stream(chunks);
+        // Force an already-expired header timer without relying on wall-clock sleeps.
+        let policy = ResourcePolicy { fetch_seconds: 0, transfer_seconds: 5, ..Default::default() };
+        let get = Fetch { upload: None, method: "GET".into(), ..req.clone() };
+        assert_eq!(Http.stream(&get, policy).await.unwrap_err().0, StatusCode::GATEWAY_TIMEOUT);
+        let (head, response) = Http.upload(&req, policy, body).await?;
+        assert_eq!(head.status, 201);
+        assert!(head.body.is_empty());
+        assert!(!head.headers.contains_key("set-cookie"));
+        assert_eq!(&axum::body::to_bytes(response, 11).await?[..], b"firstsecond");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upload_rejects_invalid_combinations_before_sending() {
+        async fn rejected(req: &Fetch, reason: &str) {
+            let err = Http.upload(req, ResourcePolicy::default(), "data".into()).await.unwrap_err();
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+            assert!(err.1.contains(reason), "{}", err.1);
+        }
+        let mut req = fetch_spec();
+        req.credentials.clear();
+        rejected(&req, "upload handle").await;
+        req.upload = Some(7);
+        let err = Http.stream(&req, ResourcePolicy::default()).await.unwrap_err();
+        assert!(err.1.contains("upload handle"));
+        for method in ["GET", "HEAD"] {
+            req.method = method.into();
+            rejected(&req, "GET and HEAD").await;
+        }
+        req.method = "POST".into();
+        req.body = Some(String::new());
+        rejected(&req, "conflicts").await;
+        req.body = None;
+        req.secret_body = Some(json!("inline"));
+        rejected(&req, "conflicts").await;
+        req.secret_body = None;
+        req.sign = Some("a".into());
+        rejected(&req, "SigV4").await;
+        req.sign = None;
+        req.headers.insert("Content-Length".into(), "4".into());
+        rejected(&req, "framing").await;
+        req.headers.clear();
+        req.credentials.insert("a".into(), Uuid::nil());
+        rejected(&req, "Vault required").await;
+        req.url = "http://example.test".into();
+        rejected(&req, "HTTPS").await;
+    }
+
+    #[tokio::test]
     async fn plain_capability_fails_closed() {
         let mut req = fetch_spec();
         req.timeout_ms = Some(99999);
-        assert_eq!(limit(&req), Duration::from_secs(20));
-        assert_eq!(Http.fetch(&req).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let policy = ResourcePolicy { fetch_seconds: 47, ..Default::default() };
+        assert_eq!(limit(&req, policy), Duration::from_secs(47));
+        assert_eq!(limit(&req, ResourcePolicy::default()), Duration::from_secs(20));
+        assert_eq!(Http.fetch(&req, ResourcePolicy::default()).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert!(matches!(Http.stream(&req, policy).await, Err(ApiError(StatusCode::BAD_REQUEST, _))));
         req.timeout_ms = Some(17);
-        assert_eq!(limit(&req), Duration::from_millis(17));
+        assert_eq!(limit(&req, policy), Duration::from_millis(17));
         req.url = "http://example.test".into();
         assert!(target(&req).is_err());
+    }
+}
+
+#[tokio::test]
+async fn inline_boundary_and_local_faults() {
+    let policy = ResourcePolicy::default();
+    let reply = |n| axum::http::Response::new(vec![0u8; n]).into();
+    assert_eq!(inline_body(reply(FETCH_INLINE_BYTES)).await.unwrap().len(), FETCH_INLINE_BYTES);
+    let chunks =
+        futures::stream::iter([Ok::<_, std::io::Error>(vec![0u8; FETCH_INLINE_BYTES]), Ok(vec![0u8])]);
+    let streamed = axum::http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
+    let error = inline_body(streamed).await.unwrap_err();
+    let fault = error.fetch_fault(17, policy).unwrap();
+    assert_eq!(fault.code, "FETCH_RESPONSE_LIMIT");
+    assert_eq!(
+        (fault.actual, fault.limit, fault.unit.as_deref()),
+        (Some(2097153), Some(2097152), Some("bytes"))
+    );
+    assert!(ApiError(StatusCode::BAD_GATEWAY, error.1).fetch_fault(17, policy).is_none());
+    let connect = ApiError(StatusCode::GATEWAY_TIMEOUT, "fetch connect timed out".into());
+    assert_eq!(connect.fetch_fault(17, policy).unwrap().limit, Some(17));
+    assert_eq!(connect.fetch_fault(20000, policy).unwrap().limit, Some(5000));
+    for (status, text) in [
+        (StatusCode::FORBIDDEN, TRANSPORT),
+        (StatusCode::UNAUTHORIZED, CONNECT_FAILED),
+        (StatusCode::BAD_REQUEST, READ_INTERRUPTED),
+        (StatusCode::BAD_GATEWAY, "fetch transport failed: upstream"),
+        (StatusCode::BAD_GATEWAY, "FETCH_CONNECT_FAILED"),
+        (StatusCode::BAD_GATEWAY, "fetch timed out"),
+        (StatusCode::GATEWAY_TIMEOUT, "fetch timed out: upstream"),
+        (StatusCode::PAYLOAD_TOO_LARGE, "inline response bytes: 2097153 "),
+    ] {
+        assert!(ApiError(status, text.into()).fetch_fault(17, policy).is_none());
     }
 }

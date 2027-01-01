@@ -222,11 +222,11 @@ mod tests {
     }
     async fn run(case: &str, limit: Duration) {
         let dir = tempfile::tempdir().unwrap();
-        let url = unum_proto::sqlite::url(&dir.path().join("relay.db"));
+        let url = unum_test_db::for_path(&dir.path().join("relay.db")).await.unwrap();
         let store = Store::new(crate::db::Db::connect(&url).await.unwrap());
         let pool = store.db.pool.clone();
         let t = fixture(&store).await;
-        // Measure the network contract, not unrelated SQLite migration contention.
+        // Measure the network contract, not unrelated migration contention.
         timeout(limit, exercise(case, pool, t)).await.unwrap_or_else(|_| panic!("{case}"));
     }
     async fn exercise(case: &str, pool: AnyPool, t: Target<'_>) {

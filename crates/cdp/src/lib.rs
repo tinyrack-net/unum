@@ -1,4 +1,4 @@
-//! A minimal Chrome DevTools Protocol client: JSON-RPC over WebSocket or private page IPC.
+//! A minimal Chrome DevTools Protocol client: JSON-RPC over WebSocket.
 //!
 //! Commands get an id and wait for the matching reply. Events are kept in a
 //! broadcast channel for callers that wait on them (e.g. page loads). Used by
@@ -21,7 +21,6 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 mod dialogs;
-mod page_pipe;
 use dialogs::Guard;
 pub use dialogs::{DialogState, Dialogs};
 
@@ -52,12 +51,6 @@ impl Drop for Waiting<'_> {
     }
 }
 
-#[derive(Clone)]
-enum Outbound {
-    Socket(mpsc::UnboundedSender<Command>),
-    Page(mpsc::Sender<Command>, tokio::task::AbortHandle),
-}
-
 fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, dialogs: &Dialogs, mut v: Value) {
     if let Some(id) = v.get("id").and_then(Value::as_u64) {
         let mut pending = pending.lock().unwrap();
@@ -81,7 +74,7 @@ fn dispatch(pending: &Pending, events: &broadcast::Sender<Value>, dialogs: &Dial
 
 #[derive(Clone)]
 pub struct Cdp {
-    tx: Outbound,
+    tx: mpsc::UnboundedSender<Command>,
     dialogs: Dialogs,
     pending: Pending,
     next: Arc<AtomicU64>,
@@ -132,7 +125,7 @@ impl Cdp {
                 let _ = tx.reply.send(Err(anyhow!("the browser connection closed")));
             }
         });
-        Ok(Self { dialogs, tx: Outbound::Socket(tx), pending, next: Arc::new(AtomicU64::new(1)), events })
+        Ok(Self { dialogs, tx, pending, next: Arc::new(AtomicU64::new(1)), events })
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -166,31 +159,18 @@ impl Cdp {
         }
         let text = msg.to_string();
         let cmd = Command { id, text, guard: guard.clone() };
-        match &self.tx {
-            Outbound::Socket(tx) => tx.send(cmd).map_err(|_| anyhow!("the browser connection closed"))?,
-            Outbound::Page(tx, _) => {
-                anyhow::ensure!(cmd.text.len() < page_pipe::LIMIT, "oversized page command");
-                tx.try_send(cmd).map_err(|e| anyhow!("cannot send page command: {e}"))?;
-            }
-        }
+        self.tx.send(cmd).map_err(|_| anyhow!("the browser connection closed"))?;
         tokio::select! {
             biased;
             _ = changed.wait_for(|d| guard.as_ref().is_some_and(|g| g.interrupted(d))), if guard.is_some() => bail!("browser dialog interrupted the operation"),
             r = rx => r.context("the browser connection closed")?.with_context(|| method.to_string()),
             _ = self.closed() => bail!("the browser connection closed"),
-            _ = tokio::time::sleep(timeout) => {
-                // A hung native host must not keep processing queued commands.
-                if let Outbound::Page(_, task) = &self.tx { task.abort(); }
-                bail!("{method} timed out")
-            }
+            _ = tokio::time::sleep(timeout) => bail!("{method} timed out"),
         }
     }
 
     pub async fn closed(&self) {
-        match &self.tx {
-            Outbound::Socket(tx) => tx.closed().await,
-            Outbound::Page(tx, _) => tx.closed().await,
-        }
+        self.tx.closed().await
     }
 
     pub fn disconnected(&self) -> bool {
@@ -217,15 +197,10 @@ impl Cdp {
     }
 }
 
-enum ContextKind {
-    Chrome(String),
-    Page(page_pipe::Pipe),
-}
-
 /// One disposable context. Disconnect also disposes cancelled or failed setup.
 pub struct BrowserContext {
     browser: Cdp,
-    kind: ContextKind,
+    id: String,
 }
 
 impl BrowserContext {
@@ -272,36 +247,15 @@ impl BrowserContext {
         let page = target["targetId"].as_str().context("missing page target")?;
         let addr = http.trim_start_matches("http://");
         let cdp = Cdp::connect(&format!("ws://{addr}/devtools/page/{page}")).await?;
-        Ok((Self { browser, kind: ContextKind::Chrome(id) }, cdp))
+        Ok((Self { browser, id }, cdp))
     }
 
     pub async fn cookies(&self) -> Result<Value> {
-        let params = match &self.kind {
-            ContextKind::Chrome(id) => json!({"browserContextId":id}),
-            ContextKind::Page(_) => json!({}),
-        };
-        let cookies = self.browser.call("Storage.getCookies", params).await?;
-        // Some CEF versions return the empty default jar for a page target,
-        // even after Network.setCookies populated its off-the-record context.
-        // Only this dedicated one-page host can use the page partition fallback.
-        if matches!(self.kind, ContextKind::Page(_))
-            && cookies["cookies"].as_array().is_some_and(Vec::is_empty)
-        {
-            return self.browser.call("Network.getAllCookies", json!({})).await;
-        }
-        Ok(cookies)
+        self.browser.call("Storage.getCookies", json!({"browserContextId":self.id})).await
     }
 
     pub async fn dispose(&self) -> Result<()> {
-        match &self.kind {
-            ContextKind::Chrome(id) => {
-                self.browser.call("Target.disposeBrowserContext", json!({"browserContextId":id})).await?;
-            }
-            ContextKind::Page(pipe) => {
-                pipe.0.abort();
-                self.browser.closed().await;
-            }
-        }
+        self.browser.call("Target.disposeBrowserContext", json!({"browserContextId":self.id})).await?;
         Ok(())
     }
 }

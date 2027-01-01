@@ -117,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn both_settings_reject_invalid_capsule_keys_without_advancing_revision() -> anyhow::Result<()> {
         use crate::{db::Db, store::Store};
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let global = store.policy().await?;
         let profiles = store.agent_profiles().await?;
         for key in [

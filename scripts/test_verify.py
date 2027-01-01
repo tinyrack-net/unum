@@ -15,6 +15,10 @@ class Plan(unittest.TestCase):
             for task in ("flutter:approval_decision", "flutter:request_forms", "ui-requests", "capture:chat.request.schedule"):
                 self.assertIn(task, tasks)
 
+    def test_desktop_build_scripts(self):
+        for ext, suite in [('sh', 'desktop-linux'), ('ps1', 'desktop-windows')]:
+            self.assertEqual(set(select([f'scripts/desktop-build.{ext}'])), {'scripts', suite})
+
     def test_docs(self):
         self.assertEqual(select(["README.md", "AGENTS.md"]), [])
 
@@ -67,7 +71,7 @@ class Plan(unittest.TestCase):
         self.assertIn("flutter:core_client", select(["crates/proto/src/lib.rs"]))
         self.assertTrue(
             {"external", "e2e"}.issubset(
-                select(["crates/core/migrations/sqlite/1.sql"])
+                select(["crates/core/migrations/postgres/1.sql"])
             )
         )
 
@@ -162,7 +166,7 @@ class LocalVerification(unittest.TestCase):
                          (set() if has_bash() else {'bash-syntax'}))
 
     def test_migration_preserves_local_and_reports_external(self):
-        files = ['crates/core/migrations/sqlite/1.sql']
+        files = ['crates/core/migrations/postgres/1.sql']
         local = self.invoke(files, 'test', '--plan', '--base', 'main')
         self.assertIn('cargo test -p unum-core', local)
         self.assertIn('Deferred (not run): e2e external', local)

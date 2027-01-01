@@ -8,8 +8,10 @@ publish.workspace = true
 [features]
 # Test only: sends built-in account traffic to a loopback fixture.
 mock = []
+test-postgres = ["dep:unum-test-db"]
 
 [dependencies]
+unum-test-db = { path = "../test-db", optional = true }
 unum-proto.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true
@@ -34,4 +36,5 @@ tokio-rustls = "0.26"
 webpki-roots = "1"
 
 [dev-dependencies]
+unum-test-db = { path = "../test-db" }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

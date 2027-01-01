@@ -7,7 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/device/capture.dart';
 import 'package:unum_app/src/device/device_link.dart';
-import 'package:unum_app/src/device/local_server.dart';
 import 'package:unum_app/src/pages/capture_renderer.dart';
 
 import 'support/arrives.dart';
@@ -59,12 +58,6 @@ class _Feature extends CaptureFeature {
   final bool supported;
   @override
   Future<bool> isSupported() async => supported;
-}
-
-class _Host extends LocalServer {
-  _Host(int port) : super(port: port, executable: 'unused');
-  @override
-  bool running = true;
 }
 
 void main() {
@@ -119,27 +112,11 @@ void main() {
       expect(await next(), enabled ? offered : off);
     }
 
-    final child = _Host(server.port)..browser = 'http://127.0.0.1:9222';
-    final local = CoreConfig(baseUrl: config.baseUrl, token: config.token, local: true);
-    link.connectTo(local, host: child);
-    await connected(true);
-    expect(link.settingsFeatures, isEmpty);
-    send(start);
-    expect(await next(), packet);
+    // Even loopback connections need explicit consent for this login.
     link.connectTo(config);
     await connected(false);
     expect(link.busy, isFalse);
-    expect(link.settingsFeatures, contains(feature));
-    link.connectTo(local, host: _Host(server.port + 1));
-    await connected(false);
-    link.connectTo(local, host: _Host(server.port)..backend = BrowserBackend.embedded);
-    await connected(false);
-    child.backend = BrowserBackend.cdp;
-    link.connectTo(local, host: child);
-    await connected(false);
-    expect(link.settingsFeatures, isEmpty);
-    link.connectTo(config);
-    await connected(false);
+    expect(link.features, contains(feature));
     send(offered);
     send(start);
     expect(await next(), failed);

@@ -1,17 +1,50 @@
-"""Exercise the external scenario with no Docker, sockets or third-party modules."""
+# /// script
+# dependencies = ["psycopg[binary]>=3.2"]
+# ///
+"""Mock Docker, run Connect SQL on isolated PostgreSQL.
 
-from contextlib import ExitStack, closing, redirect_stdout, redirect_stderr
+python3 tools/pg-capsule-fixture/workspace.py --root <pg18-usr> -- uv run scripts/test_verify_external.py
+"""
+
+from contextlib import ExitStack, redirect_stdout, redirect_stderr
 import io
 import json
+import os
 from pathlib import Path
-import sqlite3
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
+from uuid import uuid4
 
 import external_check as ext
+from pg_migrations import CORE, migrate
+
+
+CLUSTER = os.environ.get('UNUM_TEST_CLUSTER_URL')
+if CLUSTER:
+    import psycopg
+
+
+def fresh_database(template='template0'):
+    # Same peer-only fixture boundary as unum_test_db::fresh; never use DATABASE_URL.
+    if not CLUSTER:
+        raise unittest.SkipTest('requires tools/pg-capsule-fixture/workspace.py and uv run')
+    pattern = r'postgres://unum_test@localhost:\d+/unum_test\?host=/tmp/unum-workspace-[\w-]+/s&sslmode=disable'
+    if not re.fullmatch(pattern, CLUSTER):
+        raise RuntimeError('private test cluster required')
+    name = 'test_' + uuid4().hex
+    with psycopg.connect(CLUSTER, autocommit=True) as admin:
+        verified, = admin.execute("""SELECT current_database()='unum_test' AND session_user='unum_test'
+            AND inet_server_addr() IS NULL AND rolcreatedb AND NOT rolsuper AND NOT rolcreaterole
+            AND to_regclass('public.unum_disposable') IS NOT NULL FROM pg_roles WHERE rolname=current_user""").fetchone()
+        if not verified:
+            raise RuntimeError('refusing non-fixture cluster')
+        admin.execute(psycopg.sql.SQL('CREATE DATABASE {} TEMPLATE {}').format(
+            psycopg.sql.Identifier(name), psycopg.sql.Identifier(template)))
+    return psycopg.connect(CLUSTER, dbname=name, autocommit=True)
 
 
 class ExternalTests(unittest.TestCase):
@@ -46,31 +79,31 @@ class ExternalTests(unittest.TestCase):
         self.exit_code = b'137\r\n'
         self.connections = b'5'
         self.state = b'1|1|RecoveryKeep'
-        self.mounts = [{'Type': 'bind', 'RW': False}]
+        self.mounts = [dict(Type='bind', RW=False), dict(Type='volume', RW=False,
+                       Destination='/var/run/postgresql', Name=self.env['STACK'] + '_postgres-socket')]
+        self.pg_mode = 'none'
+        self.project = self.env['STACK']
+        self.broker = b't'
+        self.issued = b'3'
+        self.restricted = b't'
+        self.imports = []
+        self.ledger = [{'n': 6}]
+        self.wal = self.enterContext(patch.object(ext, 'check_upload_crash'))
 
-    def connect_db(self, restored):
-        # Run the Connect SQL against the actual SQLite migration, not canned counts.
-        folder = self.root / ('fresh' if restored else 'original')
-        folder.mkdir(exist_ok=True)
-        db = sqlite3.connect(folder / 'fixture.db', isolation_level=None)
-        self.addCleanup(db.close)
-        db.execute('PRAGMA foreign_keys=ON')
-        db.create_function('decode', 2, lambda value, fmt: bytes.fromhex(value) if fmt == 'hex' else None)
-        if not restored:
-            migrations = ext.ROOT / 'crates/core/migrations/sqlite'
-            accounts = (migrations / '0039_accounts.sql').read_text(encoding='utf-8')
-            start = accounts.index('CREATE TABLE sessions (')
-            db.execute('CREATE TABLE accounts(id TEXT PRIMARY KEY, status TEXT)')
-            db.execute(accounts[start:accounts.index(';', start)])
-            db.execute("INSERT INTO accounts VALUES ('owner','active')")
-            db.execute("INSERT INTO sessions VALUES ('parent','owner','member','invalid',1,1,NULL)")
-            for name in ('0054_connect.sql', '0055_connect_delivery.sql', '0056_connect_remote.sql',
-                         '0057_connect_identity.sql', '0058_connect_registration.sql',
-                         '0059_connect_settings.sql', '0060_connect_platform.sql',
-                         '0061_connect_push_control.sql', '0062_push_subscriptions.sql', '0063_push_only.sql',
-                         '0064_connect_capabilities.sql', '0065_connect_origin.sql'):
-                db.executescript((migrations / name).read_text(encoding='utf-8'))
-            db.executescript((ext.ROOT / 'crates/vault/migrations/sqlite/0007_connect_keys.sql').read_text())
+    def container(self, service):
+        return ('c' if service == 'postgres' else 'e' if self.restored else 'd') * 64
+
+    def connect_db(self, version=67):
+        db = self.enterContext(fresh_database())
+        migrate(db, version)
+        db.execute("""INSERT INTO sessions(id,owner_id,name,token_hash,created_at,last_seen)
+                      SELECT 'parent',id,'member','invalid',1,1 FROM accounts WHERE is_primary=1""")
+        return db
+
+    def seeded_db(self):
+        db = self.connect_db()
+        for sql in ext.connect_seed():
+            db.execute(sql)
         return db
 
     def spawn(self, argv, **kwargs):
@@ -91,56 +124,95 @@ class ExternalTests(unittest.TestCase):
         if argv[:2] == ('docker', 'compose'):
             self.assertEqual(argv[2:6], ('-p', env['STACK'], '--env-file', str(self.empty)))
             self.assertEqual(env['ENV_FILE'], str(self.empty))
-            profile = argv.index('--profile')
             overlay = Path(env['VAULT_KEY_PATH']).parent / 'test.yaml'
-            self.assertEqual(argv[6:profile], (
-                '-f', 'deploy/compose.yaml', '-f', 'deploy/compose.test.yaml',
-                '-f', 'deploy/compose.external.yaml', '-f', str(overlay),
-                '-f', 'deploy/compose.browser-disabled.yaml'))
-            self.assertIn('  core:\n    depends_on: !reset []\n', overlay.read_text(encoding='utf-8'))
-            self.assertEqual(argv[profile + 1], 'postgres')
-            argv = argv[profile + 2:]
+            files = ('deploy/compose.yaml', 'deploy/compose.test.yaml', 'deploy/compose.no-cdp-test.yaml',
+                     'deploy/compose.browser-disabled.yaml', 'deploy/compose.s3.yaml', str(overlay))
+            end = 6 + 2 * len(files)
+            self.assertEqual(argv[6:end], tuple(a for f in files for a in ('-f', f)))
+            config = overlay.read_text(encoding='utf-8')
+            self.assertIn('volumes: !override\n      - postgres-socket:/var/run/postgresql:ro', config)
+            self.assertIn('read_only: true', config)
+            self.assertNotIn('DATABASE_URL', config)
+            self.assertFalse({'DATABASE_URL', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL',
+                              'POSTGRES_PASSWORD', 'CAPSULE_DB_KEY_PATH'} & env.keys())
+            argv = argv[end:]
         self.commands.append((argv, input))
         output = b''
         if argv[0] == 'port':
-            self.restored = env['DATABASE_URL'].endswith('/restored_unum')
+            self.restored = self.imports == [b'core', b'hub', b'vault']
             output = b'127.0.0.1:8124' if self.restored else b'127.0.0.1:8123'
         elif argv[0] == 'ps':
-            output = b'new' if self.restored else b'old'
+            output = self.container(argv[-1]).encode()
         elif argv[:2] == ('docker', 'inspect'):
-            output = json.dumps([dict(HostConfig=dict(ReadonlyRootfs=True), State=dict(Running=True),
-                                      RestartCount=0, Mounts=self.mounts)]).encode()
+            service = 'postgres' if argv[-1] == self.container('postgres') else 'core'
+            labels = {'com.docker.compose.project': self.project, 'com.docker.compose.service': service}
+            output = json.dumps([dict(Id=self.container(service), Config=dict(Labels=labels, Image='postgres:18.7'),
+                                      HostConfig=dict(ReadonlyRootfs=True, NetworkMode=self.pg_mode),
+                                      State=dict(Running=True), RestartCount=0, Mounts=self.mounts)]).encode()
         elif argv[:2] == ('docker', 'wait'):
             output = self.exit_code
         elif 'pg_dump' in argv:
-            if argv[-1] == 'unum':
-                fresh = self.connect_db(True)
-                self.db.backup(fresh)
-                self.db.close()
-                fresh.close()
-                self.db = self.connect_db(True)
+            self.assertEqual(argv[2:], ('--user', 'postgres', 'postgres', 'pg_dump', '-h',
+                                        '/var/run/postgresql', '-U', 'postgres', '--create', argv[-1]))
             output = b'\xff\r\n' + argv[-1].encode()
         elif 'psql' in argv:
             self.assertIn('ON_ERROR_STOP=1', argv)
+            db = argv[argv.index('-d') + 1]
+            observer = 'FROM unum_broker.issued i' in argv[-1]
+            role = 'postgres' if observer else db
+            self.assertEqual(argv[argv.index('-U') + 1], role)
+            self.assertEqual(argv[2:8], ('--user', 'postgres' if role == 'postgres' else '65532:65532',
+                                         'postgres', 'psql', '-X', '-h'))
+            self.assertEqual(argv[8], '/var/run/postgresql')
             if input is not None:
-                self.assertEqual(input, b'\xff\r\n' + argv[-1].removeprefix('restored_').encode())
+                self.assertEqual(db, 'postgres')
+                name = ext.DATABASES[len(self.imports)]
+                self.assertEqual(input, b'\xff\r\n' + name.encode())
+                self.assertEqual(self.commands[-3][0][-1], f'ALTER DATABASE {name} ALLOW_CONNECTIONS false')
+                self.assertEqual(self.commands[-2][0][-1], f'ALTER DATABASE {name} RENAME TO original_{name}')
+                self.imports.append(name.encode())
+                if name in ('core', 'vault'):
+                    # The Docker transport is mocked, but reads after restore must use
+                    # an independent copy, including constraints, triggers and views.
+                    attr = 'db' if name == 'core' else 'vault_db'
+                    source = getattr(self, attr)
+                    original = source.info.dbname
+                    source.close()
+                    setattr(self, attr, self.enterContext(fresh_database(original)))
             else:
                 sql = argv[-1]
+                self.assertEqual(db == 'postgres', sql.startswith('ALTER DATABASE'))
                 if sql.startswith(('INSERT INTO sessions', 'UPDATE connect_identity')) and not hasattr(self, 'db'):
-                    self.db = self.connect_db(False)
+                    self.db = self.connect_db()
                 if sql.startswith('INSERT INTO sessions') or 'connect_' in sql or 'push_targets' in sql or 'push_subscriptions' in sql:
-                    target = 'vault' if 'vault_connect_keys' in sql else 'unum'
-                    self.assertEqual(argv[argv.index('-d') + 1], ('restored_' if self.restored else '') + target)
-                    row = self.db.execute(sql).fetchone()
+                    vault = 'vault_connect_keys' in sql
+                    self.assertEqual(db, 'vault' if vault else 'core')
+                    if vault and not hasattr(self, 'vault_db'):
+                        self.assertTrue(sql.startswith('INSERT INTO vault_connect_keys'))
+                        self.vault_db = self.enterContext(fresh_database())
+                        migration = ext.ROOT / 'crates/vault/migrations/postgres/0007_connect_keys.sql'
+                        self.vault_db.execute(migration.read_text(encoding='utf-8'))
+                    cursor = (self.vault_db if vault else self.db).execute(sql)
+                    row = cursor.fetchone() if cursor.description else None
                     if row:
                         output = '|'.join(map(str, row)).encode()
                 elif sql.startswith('SELECT c.owner_id, c.id FROM conversations'):
                     name = 'member' if self.owners == 10 else f'growth{self.owners - 1}'
                     self.assertIn(f"a.email='{name}@example.test' AND c.is_main=1", sql)
                     output = f'{self.owners}|main-{self.owners}'.encode()
+                elif observer:
+                    self.assertEqual(db, 'core')
+                    output = self.issued if self.imports else b'3'
+                elif 'server_version_num' in sql:
+                    output = self.restricted
+                elif 'unum_broker.issue' in sql:
+                    output = self.broker
                 elif 'pg_namespace' in sql:
-                    output = b'public'
+                    output = b'public,unum_broker' if db == 'core' else b'public'
                 elif 'pg_stat_activity' in sql:
+                    self.assertIn('pid<>pg_backend_pid()', sql)
+                    self.assertIn('client_addr IS NULL', sql)
+                    self.assertIn('usename=current_user', sql)
                     output = self.connections
                 elif 'count(*) FROM accounts' in sql:
                     output = b'11'
@@ -192,7 +264,7 @@ class ExternalTests(unittest.TestCase):
             self.assertEqual(method, 'DELETE')
             ident = path.split('/')[-1]
             self.assertEqual(ident, ext.KEEP_DEVICE if self.restored else ext.DROP_DEVICE)
-            self.assertEqual(self.db.execute('DELETE FROM sessions WHERE id=?', (ident,)).rowcount, 1)
+            self.assertEqual(self.db.execute('DELETE FROM sessions WHERE id=%s', (ident,)).rowcount, 1)
             response.status_code = 204
             data = None
         elif path == 'settings/providers':
@@ -204,6 +276,13 @@ class ExternalTests(unittest.TestCase):
                 response.status_code = 404
             response.content = b'member' if member else b'round-trip'
             data = None
+        elif path == 'capsules/ledger/http':
+            phase = body['generation']
+            self.assertEqual(self.restored, phase == 2)
+            self.assertEqual(body['request'], dict(method='GET' if phase == 2 else 'POST',
+                                                   path=('/api/setup', '/api/write', '/api/read')[phase]))
+            data = dict(generation=min(2, phase + 1), response=dict(status=200,
+                        body=json.dumps(self.ledger if phase == 2 else True)))
         elif path.endswith('/run'):
             data = dict(html='<p>Restored</p>' if 'site' in path else '13')
         elif path.endswith('/manage'):
@@ -229,19 +308,17 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(self.commands[-1][0], ('down', '-t', '1', '-v'))
 
     def test_connect_detects_damaged_delivery_or_missing_cleanup(self):
-        db = self.connect_db(False)
-        for sql in ext.connect_seed():
-            db.execute(sql)
+        db = self.seeded_db()
 
         def query(sql):
             return '|'.join(map(str, db.execute(sql).fetchone()))
 
-        db.execute('DELETE FROM sessions WHERE id=?', (ext.DROP_DEVICE,))
+        db.execute('DELETE FROM sessions WHERE id=%s', (ext.DROP_DEVICE,))
         ext.connect_state(query, True)
         for sql, error in [
             ('DELETE FROM connect_identity', 'identity'),
-            ('UPDATE connect_identity SET sealed=zeroblob(64)', 'identity'),
-            ('UPDATE connect_deliveries SET sealed=zeroblob(61)', 'mapping'),
+            ("UPDATE connect_identity SET sealed=decode(repeat('00',64),'hex')", 'identity'),
+            ("UPDATE connect_deliveries SET sealed=decode(repeat('00',61),'hex')", 'mapping'),
             ('UPDATE connect_devices SET push=0', 'mapping'),
             ('UPDATE connect_devices SET remote=0', 'mapping'),
             ("UPDATE accounts SET status='disabled'", 'mapping'),
@@ -249,63 +326,60 @@ class ExternalTests(unittest.TestCase):
             ('DELETE FROM connect_remote_targets WHERE device_id NOT IN (SELECT device_id FROM connect_remotes)', 'cleanup'),
         ]:
             with self.subTest(sql=sql):
-                db.execute('SAVEPOINT fixture')
-                db.execute(sql)
-                with self.assertRaisesRegex(RuntimeError, error):
-                    ext.connect_state(query, True)
-                db.execute('ROLLBACK TO fixture')
-                db.execute('RELEASE fixture')
+                with db.transaction(force_rollback=True):
+                    db.execute(sql)
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        ext.connect_state(query, True)
         ext.connect_state(query, True)
 
     def test_connect_restore_cannot_reset_existing_identity(self):
-        db = self.connect_db(False)
+        db = self.connect_db()
         db.execute(next(ext.connect_seed()))
-        with self.assertRaisesRegex(sqlite3.IntegrityError, 'cannot reset Connect identity'):
-            db.execute("UPDATE connect_identity SET state='fresh', sealed=zeroblob(0)")
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
+            db.execute("UPDATE connect_identity SET state='fresh', sealed=''::bytea")
         self.assertEqual(db.execute('SELECT state, length(sealed) FROM connect_identity').fetchall(),
                          [('ready', 64)])
 
     def test_registration_survives_revocation_and_rejects_replacement(self):
-        db = self.connect_db(False)
-        for sql in ext.connect_seed():
-            db.execute(sql)
-        db.execute('DELETE FROM sessions WHERE id IN (?,?)', (ext.KEEP_DEVICE, ext.DROP_DEVICE))
+        db = self.seeded_db()
+        db.execute('DELETE FROM sessions WHERE id IN (%s,%s)', (ext.KEEP_DEVICE, ext.DROP_DEVICE))
         for change in ['DELETE FROM connect_registration',
-                       'UPDATE connect_registration SET sealed=zeroblob(60)',
-                       "UPDATE connect_registration SET generation='',sealed=zeroblob(0),origin_revision=2",
-                       "UPDATE connect_identity SET state='fresh',sealed=zeroblob(0),origin_revision=2",
-                       "UPDATE connect_registration SET generation='',sealed=zeroblob(0)"]:
-            with self.subTest(change=change), self.assertRaises(sqlite3.IntegrityError):
+                       "UPDATE connect_registration SET sealed=decode(repeat('00',60),'hex')",
+                       "UPDATE connect_registration SET generation='',sealed=''::bytea,origin_revision=2",
+                       "UPDATE connect_registration SET generation='',sealed=''::bytea"]:
+            with self.subTest(change=change), self.assertRaisesRegex(psycopg.errors.RaiseException, 'Connect registration is immutable'):
                 db.execute(change)
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
+            db.execute("UPDATE connect_identity SET state='fresh',sealed=''::bytea,origin_revision=2")
         ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), False)
 
     def test_wrong_registration_after_restore_is_rejected(self):
-        db = self.connect_db(False)
+        db = self.connect_db()
         for sql in ext.connect_seed():
             db.execute(sql.replace('ef' * 60, '00' * 60))
         with self.assertRaisesRegex(RuntimeError, 'Connect registration'):
             ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
 
     def test_connect_upgrade_requires_explicit_notification_consent(self):
-        migrations = ext.ROOT / 'crates/core/migrations/sqlite'
+        migration = CORE / 'migrations/postgres/0064_connect_capabilities.sql'
         for enabled, push_only in [(0, 0), (1, 0), (1, 1)]:
-            with self.subTest(enabled=enabled, push_only=push_only), closing(sqlite3.connect(':memory:')) as db:
-                db.execute('CREATE TABLE connect_invites(push INTEGER)')
-                db.execute('INSERT INTO connect_invites VALUES (1),(0)')
-                for name in ('0059_connect_settings.sql', '0063_push_only.sql'):
-                    db.executescript((migrations / name).read_text())
-                db.execute("UPDATE connect_settings SET enabled=?,push_only=?,policy=1,revision=3,origin='https://relay.invalid'",
+            with self.subTest(enabled=enabled, push_only=push_only):
+                db = self.connect_db(63)
+                db.execute("""INSERT INTO connect_invites(id,owner_id,approver_id,secret_hash,expires_at,push,remote)
+                              SELECT flag::text,owner_id,id,'invalid',4102444800,flag,1
+                              FROM sessions CROSS JOIN (VALUES (0),(1)) AS flags(flag)""")
+                db.execute("UPDATE connect_settings SET enabled=%s,push_only=%s,policy=1,revision=3,origin='https://relay.invalid'",
                            (enabled, push_only))
-                db.executescript((migrations / '0064_connect_capabilities.sql').read_text())
+                db.execute(migration.read_text(encoding='utf-8'))
                 self.assertEqual(db.execute('SELECT remote_access_enabled,mobile_notifications_enabled,revision FROM connect_settings').fetchone(),
                                  (enabled - push_only, push_only, 3))
-                if enabled and not push_only:
-                    self.assertEqual(db.execute('SELECT push FROM connect_invites').fetchall(), [(0,)])
-                with self.assertRaises(sqlite3.IntegrityError):
+                self.assertEqual(db.execute('SELECT push FROM connect_invites ORDER BY push').fetchall(),
+                                 [(0,)] if enabled and not push_only else [(0,), (1,)])
+                with self.assertRaises(psycopg.errors.CheckViolation):
                     db.execute('UPDATE connect_settings SET enabled=1-enabled')
 
     def test_connect_settings_are_disabled_on_upgrade_and_verified_on_restore(self):
-        db = self.connect_db(False)
+        db = self.connect_db()
         self.assertEqual(db.execute('SELECT enabled,origin,policy,revision,custom_origin,restore_keys,origin_revision FROM connect_settings').fetchall(),
                          [(0, None, 0, 0, 0, 0, 0)])
         for sql in ext.connect_seed():
@@ -313,12 +387,10 @@ class ExternalTests(unittest.TestCase):
         for change in ['enabled=1,remote_access_enabled=1', 'enabled=1,mobile_notifications_enabled=1',
                        'custom_origin=0', 'restore_keys=0', 'origin_revision=2', 'revision=1', 'policy=2', "origin='https://other.invalid'"]:
             with self.subTest(change=change):
-                db.execute('SAVEPOINT consent')
-                db.execute('UPDATE connect_settings SET ' + change)
-                with self.assertRaisesRegex(RuntimeError, 'Connect consent'):
-                    ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
-                db.execute('ROLLBACK TO consent')
-                db.execute('RELEASE consent')
+                with db.transaction(force_rollback=True):
+                    db.execute('UPDATE connect_settings SET ' + change)
+                    with self.assertRaisesRegex(RuntimeError, 'Connect consent'):
+                        ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
 
     def test_new_account_requires_only_its_own_main(self):
         main = dict(id='mine', is_main=True, title='Unum', project=None)
@@ -331,9 +403,7 @@ class ExternalTests(unittest.TestCase):
             ext.require_main([main], 'owner', 'other|mine')
 
     def test_direct_alerts_clear_on_logout_without_relay(self):
-        db = self.connect_db(False)
-        for sql in ext.connect_seed():
-            db.execute(sql)
+        db = self.seeded_db()
         self.assertEqual(db.execute("SELECT count(*) FROM connect_devices WHERE session_id='parent'").fetchone(), (0,))
         self.assertEqual(db.execute("SELECT count(*) FROM push_subscriptions WHERE session_id='parent'").fetchone(), (1,))
         db.execute("DELETE FROM sessions WHERE id='parent'")
@@ -347,6 +417,8 @@ class ExternalTests(unittest.TestCase):
                 '--force-recreate', 'core')
         self.assertEqual([args for args, _ in self.commands if args[0] == 'up'], [
             ('up', '-d', '--wait', '--no-deps', '--no-build', 'postgres'), core, core])
+        self.wal.assert_called_once()
+        self.assertEqual(self.wal.call_args.args[2:], ('e' * 64, 'c' * 64, 5001))
         self.assertEqual(self.owners, 10)
         self.http.Client.assert_called_once_with(timeout=20, trust_env=False)
         self.client.put.assert_called_once_with('http://127.0.0.1:5001/test', timeout=20)
@@ -354,16 +426,15 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(self.popen.call_args.args[0],
                          [sys.executable, 'scripts/mock_llm.py', '--port', '0', '--host', '0.0.0.0'])
         self.assertEqual(self.env['AWS_ENDPOINT'], 'http://host.docker.internal:5001')
-        for db, var in ext.DATABASES.items():
-            self.assertTrue(self.env[var].endswith('/restored_' + db))
+        self.assertEqual(self.imports, [b'core', b'hub', b'vault'])
         self.assertEqual(self.source['DATABASE_URL'], 'private')
-        events = [(args, data) for args, data in self.commands if args[0] in ('kill', sys.executable)
-                  or args[:2] == ('docker', 'wait') or 'pg_dump' in args or data is not None]
+        events = [(args, data) for args, data in self.commands if args[0] == sys.executable
+                  or args[:2] in (('docker', 'kill'), ('docker', 'wait')) or 'pg_dump' in args or data is not None]
         before, kill, wait, *copies, after = events
-        self.assertEqual(kill[0], ('kill', '-s', 'SIGKILL', 'core'))
-        self.assertEqual(wait[0], ('docker', 'wait', 'old'))
+        self.assertEqual(kill[0], ('docker', 'kill', '-s', 'SIGKILL', 'd' * 64))
+        self.assertEqual(wait[0], ('docker', 'wait', 'd' * 64))
         self.assertEqual([a[-1] for a, _ in copies],
-                         ['unum', 'restored_unum', 'hub', 'restored_hub', 'vault', 'restored_vault'])
+                         ['core', 'hub', 'vault', 'postgres', 'postgres', 'postgres'])
         for (args, data), phase in [(before, 'before'), (after, 'after')]:
             self.assertEqual(args[-2], phase)
             self.assertEqual(data, self.admin.encode())
@@ -380,6 +451,24 @@ class ExternalTests(unittest.TestCase):
         self.run_cmd.assert_not_called()
         self.popen.assert_not_called()
 
+    def test_kill_targets_only_original_container(self):
+        stack = ext.Stack(self.root, self.env)
+        self.env['VAULT_KEY_PATH'] = str(self.empty)
+        self.exit_code = b'0'
+        with self.assertRaisesRegex(RuntimeError, 'SIGKILL'):
+            stack.restore('d' * 64)
+        self.assertEqual([args for args, _ in self.commands], [
+            ('ps', '-q', 'core'), ('docker', 'kill', '-s', 'SIGKILL', 'd' * 64),
+            ('docker', 'wait', 'd' * 64)])
+
+    def test_replaced_core_never_killed_or_removed(self):
+        stack = ext.Stack(self.root, self.env)
+        self.env['VAULT_KEY_PATH'] = str(self.empty)
+        with self.assertRaisesRegex(RuntimeError, 'Core replaced'):
+            stack.restore('f' * 64)
+        stack.teardown()
+        self.assertEqual(self.commands, [(('ps', '-q', 'core'), None)])
+
     def test_no_restore_after_wrong_exit(self):
         self.exit_code = b'0'
         with self.assertRaisesRegex(RuntimeError, 'SIGKILL'):
@@ -389,7 +478,7 @@ class ExternalTests(unittest.TestCase):
 
     def test_failed_dump_never_restarts(self):
         def fail_dump(argv, **kwargs):
-            if 'pg_dump' in argv:
+            if 'pg_dump' in argv and argv[-1] == 'vault':
                 raise subprocess.CalledProcessError(1, 'pg_dump')
             return self.command(argv, **kwargs)
 
@@ -397,20 +486,20 @@ class ExternalTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             ext.check(self.env)
         self.assertFalse(self.restored)
+        self.assertFalse(any(args[-1].startswith('ALTER DATABASE') for args, _ in self.commands))
         self.assertFalse(any('psql' in args and data is not None for args, data in self.commands))
         self.cleaned()
 
-    def test_failed_last_import_never_switches_databases_or_restarts(self):
+    def test_failed_last_import_never_restarts(self):
         def fail_import(argv, **kwargs):
-            if 'psql' in argv and argv[-1] == 'restored_vault' and kwargs['input'] is not None:
+            if 'psql' in argv and kwargs['input'] == b'\xff\r\nvault':
                 raise subprocess.CalledProcessError(1, 'psql')
             return self.command(argv, **kwargs)
 
         self.run_cmd.side_effect = fail_import
         with self.assertRaises(subprocess.CalledProcessError):
             ext.check(self.env)
-        for var in ext.DATABASES.values():
-            self.assertNotIn('/restored_', self.env[var])
+        self.assertEqual(self.imports, [b'core', b'hub'])
         self.assertEqual([args[-1] for args, _ in self.commands if args[0] == 'up'], ['postgres', 'core'])
         self.cleaned()
 
@@ -458,14 +547,64 @@ class ExternalTests(unittest.TestCase):
                     ext.claim(source, env)
         self.run_cmd.assert_not_called()
 
-    def test_no_writable_bind(self):
-        self.mounts = [{'Type': 'bind', 'RW': True}]
+    def test_wrong_postgres_network(self):
+        self.pg_mode = 'bridge'
+        with self.assertRaisesRegex(RuntimeError, 'isolated PostgreSQL'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_wrong_project(self):
+        self.project = 'other'
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected postgres'):
+            ext.check(self.env)
+        self.assertFalse(any(args[0] in ('exec', 'down') for args, _ in self.commands))
+        self.assertFalse(Path(self.env['VAULT_KEY_PATH']).exists())
+
+    def test_unrestricted_peer(self):
+        self.restricted = b'f'
+        with self.assertRaisesRegex(RuntimeError, 'restricted peer'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_bad_restored_broker(self):
+        def corrupt(argv, **kwargs):
+            if len(self.imports) == 3:
+                self.broker = b'f'
+            return self.command(argv, **kwargs)
+
+        self.run_cmd.side_effect = corrupt
+        with self.assertRaisesRegex(RuntimeError, 'broker privileges'):
+            ext.check(self.env)
+        self.assertFalse(self.restored)
+        self.cleaned()
+
+    def test_missing_restored_role_binding(self):
+        self.issued = b'2'
+        with self.assertRaisesRegex(RuntimeError, 'broker role bindings'):
+            ext.check(self.env)
+        self.assertFalse(self.restored)
+        self.cleaned()
+
+    def test_missing_native_data(self):
+        self.ledger = []
+        with self.assertRaisesRegex(RuntimeError, 'PostgreSQL read'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_wrong_socket(self):
+        self.mounts[1]['Name'] = 'other_postgres-socket'
         with self.assertRaisesRegex(RuntimeError, 'read-only'):
             ext.check(self.env)
         self.cleaned()
 
-    def test_no_volume(self):
-        self.mounts.append({'Type': 'volume'})
+    def test_no_writable_bind(self):
+        self.mounts[0]['RW'] = True
+        with self.assertRaisesRegex(RuntimeError, 'read-only'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_no_extra_volume(self):
+        self.mounts.append({'Type': 'volume', 'RW': False})
         with self.assertRaisesRegex(RuntimeError, 'read-only'):
             ext.check(self.env)
         self.cleaned()
@@ -515,4 +654,6 @@ class ExternalTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if not CLUSTER:
+        sys.exit('Run with tools/pg-capsule-fixture/workspace.py (see module docstring)')
     unittest.main()

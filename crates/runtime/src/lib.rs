@@ -5,9 +5,9 @@ use std::{
     io::{BufRead, Read, Write},
     time::{Duration, Instant},
 };
-use unum_proto::runtime::{Execution, Frame, Output, WorkerMessage};
+use unum_proto::runtime::{Execution, Frame, Output, RuntimeFault, WorkerMessage};
 pub mod limits;
-mod pod_db;
+mod web_url;
 struct Relative;
 impl rquickjs::loader::Resolver for Relative {
     fn resolve<'js>(
@@ -59,26 +59,105 @@ pub fn worker() -> Result<()> {
         .join()
         .map_err(|_| anyhow!("runtime worker panicked"))?
 }
+enum HostReply {
+    Json(String),
+    Bytes(Vec<u8>),
+}
+impl From<&str> for HostReply {
+    fn from(raw: &str) -> Self {
+        Self::Json(raw.to_owned())
+    }
+}
+impl<'js> rquickjs::IntoJs<'js> for HostReply {
+    fn into_js(self, ctx: &rquickjs::Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>> {
+        match self {
+            Self::Json(s) => s.into_js(ctx),
+            // QuickJS owns and accounts for the final byte buffer. No numeric JS array.
+            Self::Bytes(bytes) => Ok(rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), bytes)?.into_value()),
+        }
+    }
+}
+fn exchange(frame: Frame, request: u64, push: Option<&[u8]>) -> Result<HostReply> {
+    use unum_proto::runtime::pipe;
+    let route = frame.binary_reply();
+    match (&frame, push) {
+        (Frame::Push { id, length }, Some(data)) if *length == data.len() => {
+            let header = pipe::push_header(request, *id, *length)?;
+            send(WorkerMessage::Call(frame))?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(&header)?;
+            stdout.write_all(data)?;
+            stdout.flush()?;
+        }
+        (Frame::Push { .. }, _) | (_, Some(_)) => anyhow::bail!("invalid push payload"),
+        (_, None) => send(WorkerMessage::Call(frame))?,
+    }
+    let mut input = std::io::stdin().lock();
+    let first = input.fill_buf()?.first().copied().ok_or_else(|| anyhow!("missing worker reply"))?;
+    if first == 0 {
+        let (stream, limit) = route.ok_or_else(|| anyhow!("unexpected binary response"))?;
+        let bytes = pipe::read(&mut input, request, stream, limit)?;
+        ensure!(stream == 0 || !bytes.is_empty(), "empty data is not a stream terminator");
+        return Ok(HostReply::Bytes(bytes));
+    }
+    drop(input);
+    let raw = read_line()?;
+    if push.is_some() {
+        ensure!(serde_json::from_str::<serde_json::Value>(&raw)?.is_object(), "invalid push reply");
+    }
+    if let Some((stream, _)) = route {
+        // Empty file reads are binary too. A stream may instead end or fail.
+        ensure!(stream != 0, "expected binary file reply");
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        ensure!(
+            value["done"] == true || value["fetch_error"].is_object(),
+            "expected stream data or terminal reply"
+        );
+    }
+    Ok(HostReply::Json(raw))
+}
 fn worker_main() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
     let req = serde_json::from_str(&read_line()?)?;
-    let out = run(req, |frame| {
-        send(WorkerMessage::Call(frame)).ok()?;
-        read_line().ok()
+    let request = Cell::new(0u64);
+    let broken = Rc::new(Cell::new(false));
+    let failed = broken.clone();
+    let out = run_with(req, move |frame, push| {
+        if failed.get() {
+            return None;
+        }
+        let result = request.get().checked_add(1).and_then(|seq| {
+            request.set(seq);
+            exchange(frame, seq, push).ok()
+        });
+        if result.is_none() {
+            failed.set(true);
+        }
+        result
     });
+    // Even guest code that catches a disconnect cannot publish a proposal.
+    ensure!(!broken.get(), "invalid worker response");
     send(WorkerMessage::Done(Box::new(out)))
 }
 
-fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Result<Output> {
+fn execute(
+    mut req: Execution,
+    host: impl Fn(Frame, Option<&[u8]>) -> Option<HostReply> + 'static,
+) -> Result<Output> {
     let (prefix, rest) = include_str!("bootstrap.js").split_once("/*SCRIPT*/").unwrap();
-    let prefix = prefix.replace("/*FETCH*/", include_str!("fetch.js"));
+    let prefix = prefix
+        .replace("/*STREAMS*/", include_str!("streams.js"))
+        .replace("/*URL*/", include_str!("web_url.js"))
+        .replace("/*WEB_FILES*/", include_str!("web_files.js"))
+        .replace("/*FETCH*/", include_str!("fetch.js"));
     let (middle, suffix) = rest.split_once("/*TESTS*/").unwrap();
+    let policy = std::mem::take(&mut req.policy);
+    let prefix = prefix.replace("/*WAIT_MS*/", &policy.browser_wait_seconds.saturating_mul(1000).to_string());
+    let prefix = prefix.replace("/*PIPE_CHUNK*/", &unum_proto::runtime::pipe::CHUNK.to_string());
     let js = format!("{prefix}{}{middle}{}{suffix}", req.code, req.tests);
-    let db = if let Some(image) = req.pod_db.take() {
-        let write = std::mem::take(&mut req.pod_db_write);
-        Some(std::rc::Rc::new(std::cell::RefCell::new(pod_db::Database::open(&image, write)?)))
-    } else {
-        None
-    };
+    let pg_host = std::mem::take(&mut req.pg_host);
+    let capsule = std::mem::take(&mut req.capsule);
+    ensure!(!pg_host || (capsule && req.live), "invalid database backend");
     let engine = Runtime::new()?;
     if !req.modules.is_empty() {
         let mut loader = rquickjs::loader::BuiltinLoader::default();
@@ -87,15 +166,20 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         }
         engine.set_loader(Relative, loader);
     }
-    engine.set_memory_limit(limits::HEAP);
+    let heap = usize::try_from(policy.heap_mib).unwrap_or(usize::MAX).saturating_mul(limits::MIB);
+    ensure!(heap != 0 && policy.active_seconds != 0, "invalid runtime policy");
+    engine.set_memory_limit(heap);
     engine.set_max_stack_size(limits::STACK);
     let start = Instant::now();
     let paused = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
-    let wait = paused.clone();
+    let active_limit = Duration::from_secs(policy.active_seconds);
     let host_wait = paused.clone();
-    engine.set_interrupt_handler(Some(Box::new(move || {
-        start.elapsed().saturating_sub(wait.get()) > limits::ACTIVE
-    })));
+    {
+        let wait = paused.clone();
+        engine.set_interrupt_handler(Some(Box::new(move || {
+            start.elapsed().saturating_sub(wait.get()) > active_limit
+        })));
+    }
     let context = Context::full(&engine)?;
     let result: Result<Output> = context.with(|ctx| {
         ctx.globals().set("snapshot", serde_json::to_string(&req)?)?;
@@ -103,11 +187,35 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
         use rquickjs::Function;
         ctx.globals()
             .set("encodeBytes", Function::new(ctx.clone(), |bytes: Vec<u8>| STANDARD.encode(bytes))?)?;
-        ctx.globals().set("decodeBytes", Function::new(ctx.clone(), |s: String| STANDARD.decode(s).ok())?)?;
-        ctx.globals().set("encodeUtf8", Function::new(ctx.clone(), |s: String| s.into_bytes())?)?;
+        // Copy into QuickJS-managed memory so the heap budget includes all retained chunks.
+        fn decode_bytes(
+            ctx: rquickjs::Ctx<'_>,
+            s: String,
+        ) -> rquickjs::Result<Option<rquickjs::TypedArray<'_, u8>>> {
+            STANDARD.decode(s).ok().map(|bytes| rquickjs::TypedArray::new_copy(ctx, bytes)).transpose()
+        }
+        ctx.globals().set("decodeBytes", Function::new(ctx.clone(), decode_bytes)?)?;
+        ctx.globals().set("capsuleHost", capsule)?;
+        web_url::install(&ctx)?;
+        fn encode_utf8(ctx: rquickjs::Ctx<'_>, s: String) -> rquickjs::Result<rquickjs::TypedArray<'_, u8>> {
+            rquickjs::TypedArray::new_copy(ctx, s.as_bytes())
+        }
+        ctx.globals().set("encodeUtf8", Function::new(ctx.clone(), encode_utf8)?)?;
         ctx.globals().set(
             "decodeUtf8",
-            Function::new(ctx.clone(), |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned())?,
+            Function::new(
+                ctx.clone(),
+                |bytes: rquickjs::TypedArray<'_, u8>, fatal: bool| -> Option<String> {
+                    // SAFETY: only Rust UTF-8 conversion while borrowed. No JS calls,
+                    // callbacks or JS allocations until the owned String is returned.
+                    let slice = unsafe { bytes.as_bytes() }?;
+                    if fatal {
+                        std::str::from_utf8(slice).ok().map(str::to_owned)
+                    } else {
+                        Some(String::from_utf8_lossy(slice).into_owned())
+                    }
+                },
+            )?,
         )?;
         // Compile the inert DOM library only on demand, in the guest's existing budget.
         fn load_projection(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<Function<'_>> {
@@ -125,37 +233,96 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
                 start.elapsed().as_millis() as u32
             })?,
         )?;
-        if let Some(handle) = db.clone() {
-            ctx.globals().set(
-                "podSql",
-                Function::new(ctx.clone(), move |sql: String, params: String| -> Option<String> {
-                    handle.borrow_mut().call(&sql, &params).ok()
-                })?,
-            )?;
-        }
+        // The only trusted source of a caught failure is the actual host reply.
+        // A one-shot native callback holds the immutable fault; the JS WeakMap
+        // gives it the same lifetime as its exception, without retaining errors.
+        let uncaught = std::rc::Rc::new(std::cell::RefCell::new(None::<RuntimeFault>));
         if req.live {
-            let capsule = db.is_some();
+            let pending = std::rc::Rc::new(std::cell::RefCell::new(None::<RuntimeFault>));
+            // The function must not capture its own JS context (a GC cycle).
+            type Slot = std::rc::Rc<std::cell::RefCell<Option<RuntimeFault>>>;
+            fn take_fault<'js>(
+                ctx: rquickjs::Ctx<'js>,
+                current: Slot,
+                failure: Slot,
+            ) -> rquickjs::Result<Function<'js>> {
+                Function::new(ctx, move |ctx: rquickjs::Ctx<'js>| {
+                    let failure = failure.clone();
+                    current
+                        .borrow_mut()
+                        .take()
+                        .map(|f| {
+                            Function::new(ctx, move || {
+                                *failure.borrow_mut() = Some(f.clone());
+                            })
+                        })
+                        .transpose()
+                })
+            }
+            ctx.globals()
+                .set("takeFetchFault", take_fault(ctx.clone(), pending.clone(), uncaught.clone())?)?;
+            let host = std::rc::Rc::new(host);
+            let push = host.clone();
+            let push_wait = paused.clone();
+            ctx.globals().set(
+                "hostPush",
+                Function::new(
+                    ctx.clone(),
+                    move |id: f64, chunk: rquickjs::TypedArray<'_, u8>| -> Option<HostReply> {
+                        if !(1.0..=9_007_199_254_740_991.0).contains(&id) || id.fract() != 0.0 {
+                            return Some(r#"{"error":"Invalid push id"}"#.into());
+                        }
+                        // SAFETY: no JS calls or allocations while copying the bounded view.
+                        let Some(data) = (unsafe { chunk.as_bytes() })
+                            .filter(|bytes| bytes.len() <= unum_proto::runtime::pipe::CHUNK)
+                            .map(<[u8]>::to_vec)
+                        else {
+                            return Some(r#"{"error":"Invalid push chunk"}"#.into());
+                        };
+                        let begin = Instant::now();
+                        let reply = push(Frame::Push { id: id as u64, length: data.len() }, Some(&data));
+                        push_wait.set(push_wait.get() + begin.elapsed());
+                        reply
+                    },
+                )?,
+            )?;
             ctx.globals().set(
                 "hostCall",
-                Function::new(ctx.clone(), move |s: String| -> Option<String> {
+                Function::new(ctx.clone(), move |s: String| -> Option<HostReply> {
                     let begin = Instant::now();
                     if let Err(e) = limits::check("host request bytes", s.len(), limits::IPC) {
-                        return Some(serde_json::json!({"error":e.to_string()}).to_string());
+                        return Some(HostReply::Json(serde_json::json!({"error":e.to_string()}).to_string()));
                     }
                     let Ok(frame) = serde_json::from_str::<Frame>(&s) else {
                         return Some(r#"{"error":"Invalid host request"}"#.into());
                     };
+                    if matches!(frame, Frame::Push { .. }) {
+                        return Some(r#"{"error":"Push requires a binary chunk"}"#.into());
+                    }
                     if let Frame::Fetch(request) = &frame
                         && !request.credentials.is_empty()
                     {
                         return Some(r#"{"error":"Host-only credential bindings"}"#.into());
                     }
+                    if matches!(frame, Frame::Db(_)) && !pg_host {
+                        return Some(r#"{"error":"This operation requires a database"}"#.into());
+                    }
                     if matches!(frame, Frame::Net(_) | Frame::Permissions(_)) && !capsule {
                         return Some(r#"{"error":"This operation requires a capsule"}"#.into());
                     }
-                    let line = host(frame)?;
+                    let fetch = matches!(&frame, Frame::Fetch(_) | Frame::Body { .. });
+                    pending.borrow_mut().take();
+                    let response = host(frame, None)?;
+                    if let HostReply::Json(line) = &response
+                        && fetch
+                        && line.contains("\"fetch_error\"")
+                        && let Ok(reply) =
+                            serde_json::from_str::<unum_proto::runtime::FetchFailureReply>(line)
+                    {
+                        *pending.borrow_mut() = reply.fetch_error.fault();
+                    }
                     paused.set(paused.get() + begin.elapsed());
-                    Some(line)
+                    Some(response)
                 })?,
             )?;
         }
@@ -164,24 +331,32 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             .and_then(|p| p.finish::<String>())
             .catch(&ctx)
             .map_err(|e| anyhow!("{e}"))?;
-        limits::check("runtime output bytes", out.len(), limits::OUTPUT)?;
-        let mut output: Output = serde_json::from_str(&out)?;
-        output.pod_db = match db {
-            Some(handle) if output.error.is_none() && output.tests.iter().all(|t| t.error.is_none()) => {
-                handle.borrow_mut().finish()?
+        if let Some(f) = uncaught.borrow_mut().take() {
+            return Err(f.into());
+        }
+        if out.len() > limits::OUTPUT {
+            return Err(RuntimeFault {
+                code: "RUNTIME_OUTPUT_LIMIT".into(),
+                actual: Some(out.len() as u64),
+                limit: Some(limits::OUTPUT as u64),
+                unit: Some("bytes".into()),
             }
-            _ => None,
-        };
+            .into());
+        }
+        let mut output: Output = serde_json::from_str(&out)?;
+        output.fault = None;
         Ok(output)
     });
     let active = start.elapsed().saturating_sub(host_wait.get());
-    ensure!(
-        active <= limits::ACTIVE,
-        "JavaScript interrupted: active_ms={} limit_ms={} host_wait_ms={}",
-        active.as_millis(),
-        limits::ACTIVE.as_millis(),
-        host_wait.get().as_millis()
-    );
+    if active > active_limit {
+        return Err(RuntimeFault {
+            code: "RUNTIME_TIMEOUT".into(),
+            actual: Some(active.as_nanos().div_ceil(1_000_000).try_into().unwrap_or(u64::MAX)),
+            limit: Some(policy.active_seconds.saturating_mul(1000)),
+            unit: Some("ms".into()),
+        }
+        .into());
+    }
     // Sample outside Context::with (it holds the engine lock). This is not a peak.
     let annotate = |error: String| {
         let lower = error.to_ascii_lowercase();
@@ -189,7 +364,7 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             format!(
                 "QuickJS heap: allocated_after_error_bytes={} limit_bytes={}; {error}",
                 engine.memory_usage().malloc_size,
-                limits::HEAP
+                heap
             )
         } else if lower.contains("stack overflow") || lower.contains("maximum call stack") {
             format!("QuickJS stack: limit_bytes={}; {error}", limits::STACK)
@@ -197,14 +372,24 @@ fn execute(mut req: Execution, host: impl Fn(Frame) -> Option<String> + 'static)
             error
         }
     };
-    let mut output = result.map_err(|err| anyhow!(annotate(err.to_string())))?;
+    // Keep typed failures intact through the JS diagnostics layer.
+    let mut output = result
+        .map_err(|err| if err.is::<RuntimeFault>() { err } else { anyhow!(annotate(err.to_string())) })?;
     output.error = output.error.map(annotate);
     Ok(output)
 }
 
 pub fn run(req: Execution, host: impl Fn(Frame) -> Option<String> + 'static) -> Output {
+    run_with(req, move |frame, push| {
+        if push.is_some() {
+            return Some(r#"{"error":"Push unavailable in mock runtime"}"#.into());
+        }
+        host(frame).map(HostReply::Json)
+    })
+}
+fn run_with(req: Execution, host: impl Fn(Frame, Option<&[u8]>) -> Option<HostReply> + 'static) -> Output {
     execute(req, host).unwrap_or_else(|err| Output {
-        pod_db: None,
+        fault: err.downcast_ref::<RuntimeFault>().cloned(),
         log: String::new(),
         tests: vec![],
         trace: vec![],
@@ -222,6 +407,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn uncaught_fetch_uses_exception_identity_not_guest_fields() -> Result<()> {
+        let attempt = |end: &str| {
+            let code = r#"let first;
+                try { await fetch('https://feed.test/first'); } catch(e){ first=e; e.code='SQL_DENIED'; }
+                try { await fetch('https://feed.test/last'); } catch(e){};
+            "#
+            .to_owned()
+                + end;
+            let req = serde_json::from_value(json!({"live":true,"code":code})).unwrap();
+            run(req, |frame| {
+                let Frame::Fetch(f) = frame else { panic!() };
+                let code = if f.url.ends_with("first") { "FETCH_TRANSPORT" } else { "FETCH_TIMEOUT" };
+                Some(json!({"fetch_error":{"code":code,"message":"failed","category":"network","stage":"request","outcome":"no_response","retryable":false}}).to_string())
+            })
+        };
+        assert_eq!(attempt("throw first").fault.unwrap().code, "FETCH_TRANSPORT");
+        assert!(attempt("throw Object.assign(Error('copy'),first)").fault.is_none());
+        assert!(attempt("throw Error('unrelated')").fault.is_none());
+        let success = attempt("return 7");
+        assert_eq!(success.result, 7);
+        assert!(success.fault.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn manifest_limits_guest_apis_in_live_and_mock_runs() -> Result<()> {
         for live in [false, true] {
             let input = json!({"live":live, "bindings":{
@@ -231,7 +441,7 @@ mod tests {
             "#});
             let out = run(serde_json::from_value(input)?, |_| panic!("unexpected host call"));
             assert_eq!(out.error, None);
-            assert_eq!(out.result, json!([["call"], ["readText", "read"], "undefined", "undefined"]));
+            assert_eq!(out.result, json!([["call"], ["open", "readText", "read"], "undefined", "undefined"]));
         }
         Ok(())
     }
@@ -490,10 +700,24 @@ mod tests {
     }
 
     #[test]
+    fn browser_wait_uses_host_policy_instead_of_legacy_js_max() -> Result<()> {
+        let mut req: Execution = serde_json::from_value(json!({"live":true,"code":r#"
+            const p=browser.page({profile:'test'});
+            try { await p.waitFor('h1',{timeoutMs:47001});return false; } catch(e) { if(!(e instanceof RangeError))throw e; }
+            return (await p.waitFor('h1',{timeoutMs:47000})).textContent;
+        "#}))?;
+        req.policy.browser_wait_seconds = 47;
+        let out = run(req, |_| {
+            Some(json!({"value":[[-1,"html",null,null],[0,"body",null,null],[1,"h1",null,2],[2,"#text","ok",null]]}).to_string())
+        });
+        assert_eq!(out.result, "ok", "{:?}", out.error);
+        Ok(())
+    }
+    #[test]
     fn browser_wait_rejects_invalid_timeouts_and_stops_on_denial() -> Result<()> {
         let req = json!({"live":true,"code":r#"
             const page = browser.page({profile:'p'});
-            for (const timeoutMs of [-1, 10001, NaN, Infinity, '1', 0.5]) {
+            for (const timeoutMs of [-1, 30001, NaN, Infinity, '1', 0.5]) {
                 try { await page.waitFor('input', {timeoutMs}); }
                 catch (e) { if (e instanceof RangeError) continue; throw e; }
                 throw Error('accepted invalid timeout');
@@ -564,26 +788,55 @@ mod tests {
     }
 
     #[test]
-    fn only_parent_can_authorize_sql_writes() -> Result<()> {
-        let mut input = json!({
-            "pod_db": "",
-            "args": {"http":{"method":"POST"}, "fields":{"submit":true}, "pod_db_write":true},
-            "code": "podSql('CREATE TABLE t(n)', '[]');"
-        });
-        let invoke =
-            |v| -> Result<Output> { Ok(run(serde_json::from_value(v)?, |_| panic!("unexpected host call"))) };
-        let denied = invoke(input.clone())?;
-        assert!(denied.error.is_some() && denied.pod_db.is_none());
-        input["args"] = json!({"http":{"method":"GET"}});
-        input["pod_db_write"] = json!(true);
-        for live in [false, true] {
-            input["live"] = json!(live);
-            let allowed = invoke(input.clone())?;
-            assert!(allowed.error.is_none() && allowed.pod_db.is_some());
+    fn approval_wait_does_not_expire_fetch_signal() -> Result<()> {
+        for approved in [true, false] {
+            let input = serde_json::from_value(json!({"live":true,"code":r#"
+                const signal=AbortSignal.timeout(100);
+                const r=await fetch('https://test.example/feed',{signal});
+                return [await r.text(),signal.aborted];"#}))?;
+            let out = run(input, move |frame| {
+                assert!(matches!(frame, Frame::Fetch(_)));
+                let start = Instant::now();
+                std::thread::sleep(Duration::from_millis(160));
+                Some(json!({"status":200,"body":"ok","approval_ms":if approved {start.elapsed().as_millis() as u64} else {0}}).to_string())
+            });
+            if approved {
+                assert_eq!(out.result, json!(["ok", false]), "{:?}", out.error)
+            } else {
+                assert!(out.error.unwrap().contains("TimeoutError"))
+            }
         }
-        input["tests"] = json!("test('fails', () => assert(false));");
-        let failed = invoke(input)?;
-        assert!(failed.tests[0].error.is_some() && failed.pod_db.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn pg_host_requires_a_live_capsule() -> Result<()> {
+        for (live, capsule) in [(false, false), (false, true), (true, false)] {
+            let req = serde_json::from_value(json!({
+                "live":live, "capsule":capsule, "pg_host":true, "code":"return 1;"
+            }))?;
+            let out = run(req, |_| panic!("unexpected host call"));
+            assert_eq!(out.error.as_deref(), Some("invalid database backend"));
+            assert!(out.result.is_null());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn database_access_is_not_granted_by_capsule_or_guest_flags() -> Result<()> {
+        for capsule in [false, true] {
+            let mut req: Execution = serde_json::from_value(json!({
+                "live":true, "capsule":capsule, "args":{"pg_host":true}, "code":r#"
+                    globalThis.pgHost = true;
+                    const reply = JSON.parse(hostCall(JSON.stringify({db:{op:'query'}})));
+                    return [!!reply.error, typeof podSql, typeof db, typeof DB,
+                            Object.hasOwn(JSON.parse(snapshot), 'policy')];"#
+            }))?;
+            req.policy.browser_wait_seconds = 47;
+            let out = run(req, |_| panic!("unexpected host call"));
+            assert_eq!(out.error, None);
+            assert_eq!(out.result, json!([true, "undefined", "undefined", "undefined", false]));
+        }
         Ok(())
     }
 }

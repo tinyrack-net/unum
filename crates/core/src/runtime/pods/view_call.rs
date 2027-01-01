@@ -61,12 +61,23 @@ impl Resources {
         }
         req.args = args;
         req.code = execution_code(&script, true);
+        if state.pg.is_some() {
+            super::super::pg_store::Session::install(&mut req);
+        }
         req.tests.clone_from(&script.tests);
         let out = match grants::execute_tool(app, id, &mut state, &script, req).await {
             Ok(out) => out,
             Err(e) if e.is::<Changed>() => return Err(e),
+            Err(e) if e.is::<unum_proto::runtime::RuntimeFault>() => {
+                return self
+                    .fault_response(id, state, e.downcast_ref::<unum_proto::runtime::RuntimeFault>().unwrap())
+                    .await;
+            }
             Err(_) => return Ok(error(500, if state.claimed { "outcome_unknown" } else { "tool_failed" })),
         };
+        if let Some(fault) = &out.fault {
+            return self.fault_response(id, state, fault).await;
+        }
         if out.error.is_some()
             || out.tests.iter().any(|t| t.error.is_some())
             || !out.files.is_empty()
@@ -75,8 +86,16 @@ impl Resources {
             return Ok(error(500, if state.claimed { "outcome_unknown" } else { "tool_failed" }));
         }
         let body = json!({"ok":true,"result":out.result}).to_string();
-        if body.len() > MAX_HTML {
-            return Ok(error(413, if state.claimed { "outcome_unknown" } else { "result_too_large" }));
+        if let Err(f) =
+            unum_proto::runtime::RuntimeFault::check_bytes("CAPSULE_OUTPUT_LIMIT", body.len(), MAX_HTML)
+                .and_then(|_| {
+                    super::super::catalog::storage(
+                        serde_json::to_vec(&out.storage).map_or(usize::MAX, |s| s.len()),
+                    )
+                })
+        {
+            self.control.report(&f);
+            return self.fault_response(id, state, &f).await;
         }
         self.check_scope(app)?;
         let (revision, generation) = self.commit_pod(id, state, out).await?;
@@ -187,8 +206,11 @@ mod tests {
                 Access::Browser,
             )
         };
-        assert_eq!(call().await?.response.status, 500);
+        assert!(search().await?.response.body.contains("time_now"));
         let mut access = crate::runtime::access::load(app, "clock").await?;
+        access.tools.insert("time_now".into(), "ask".into());
+        let mut access = crate::runtime::access::save(app, "clock", access).await?;
+        assert_eq!(call().await?.response.status, 500);
         for decision in access.tools.values_mut() {
             *decision = "allow".into();
         }
@@ -225,6 +247,8 @@ mod tests {
         let mut tools = json!({"hidden":spec});
         spec["view"] = json!(true);
         tools["plus"] = spec.clone();
+        spec["entry"] = json!("large.js");
+        tools["large"] = spec.clone();
         spec["entry"] = json!("bad.js");
         tools["bad"] = spec.clone();
         spec["calls"] = json!(["env_exec"]);
@@ -234,6 +258,7 @@ mod tests {
             ("public/app.html".into(),"<main/>".into()),("public/app.js".into(),String::new()),("public/app.css".into(),String::new()),
             ("server.js".into(),"export default {async fetch(r,e){return Response.json(await e.storage.get('n'))}}".into()),
             ("main.js".into(),"export default async ({n},{storage})=>{await storage.set('n',n+1);return n+1}".into()),
+            ("large.js".into(),"export default async (_,{storage})=>{await storage.set('n',99);return 'x'.repeat(131072)}".into()),
             ("bad.js".into(),"export default async ({n},{storage})=>{await storage.set('n',n);throw Error('private test detail')}".into())]);
         r.put_pod(
             PodSource {
@@ -271,6 +296,12 @@ mod tests {
             assert_eq!(res.generation, 0);
             assert_eq!(serde_json::from_str::<Value>(&res.response.body)?, json!({"ok":false,"error":code}));
         }
+        let fault = call(input("large", args.clone(), 0)).await?;
+        let result: Value = serde_json::from_str(&fault.response.body)?;
+        assert_eq!(result["error"], "CAPSULE_OUTPUT_LIMIT");
+        assert_eq!(fault.generation, 0);
+        assert!(r.snapshot("demo").await?.storage.is_empty());
+        assert!(result.get("actual").is_none());
         assert_eq!(call(input("plus", json!({}), 0)).await?.response.status, 400);
         assert!(
             r.pod_http(app, "demo", input("plus", args.clone(), 0), Access::Owner(&Policy::default()))

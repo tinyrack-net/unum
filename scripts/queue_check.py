@@ -7,6 +7,7 @@
 import asyncio
 import base64
 import json
+import os
 from uuid import uuid4
 
 import httpx
@@ -552,12 +553,18 @@ async def goals(token):
         paused = changes(await collect(chat))[-1]
         assert paused['status'] == 'paused', paused
         # Finish the foreground reply before the worker delivers its report.
-        task = '@slow 0.2 waiting*5 CHECK_IDLE_GOAL'
+        # The fixture waits for a turn boundary instead of racing a one-second sleep.
+        task = '@slow 0 waiting CHECK_IDLE_GOAL'
         spawn = call('subagent_spawn', {'tasks': [{'title': 'Idle goal', 'task': task}]})
         await chat.send('user_message', text=script(spawn, '@say {{schemas}}:{{tools}}'))
         foreground = await collect(chat)
         check_tools(foreground)
         assert not changes(foreground)
+        assert not any(e['type'] == 'subagent' and e['run']['status'] == 'completed' for e in foreground)
+        # main() verified this fixture port with require_mock_url before setup.
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as local:
+            release = await local.post(f"http://127.0.0.1:{os.environ['MOCK_LLM_PORT']}/fixture/foreground-done")
+            assert release.raise_for_status().json() == {'released': True}
         resumed = await collect(chat)
         assert any(e['type'] == 'subagent' and e['run']['status'] == 'completed' for e in resumed), resumed
         assert not any(e['type'] == 'queue_applied' for e in resumed), resumed

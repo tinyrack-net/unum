@@ -418,7 +418,7 @@ mod tests {
 
     #[tokio::test]
     async fn project_pages_resume_after_a_deleted_duplicate_name() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = crate::chat::Conversations::load(db.clone()).await?;
         let projects = Projects::new(db.clone(), chats.sidebar.clone());
         let mut ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
@@ -444,7 +444,7 @@ mod tests {
 
     #[tokio::test]
     async fn project_folders_and_conversation_parents_are_owner_bound() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let owner = Uuid::new_v4();
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.test','Other','user','active')")
             .bind(owner.to_string()).execute(&db.pool).await?;

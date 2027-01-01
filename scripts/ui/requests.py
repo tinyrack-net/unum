@@ -220,7 +220,7 @@ async def main():
         check(await resolved(page, "Saved to Vault") > 0, "stored card survives reload")
         check(SECRET not in await page.content(), "the password is not in the reloaded page")
         vault = c.get(f"{BASE}/api/vault/secrets", headers=h)
-        check(SECRET not in vault.text and any(s["origin"] == "https://example.com" for s in vault.json()),
+        check(SECRET not in vault.text and any("https://example.com" in s["origins"] for s in vault.json()),
               "the vault lists the login without its value")
         check(not errors, f"no page errors {errors[:2]}")
         await b.close()

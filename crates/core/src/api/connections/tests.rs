@@ -123,7 +123,8 @@ impl Server {
         args.data_dir = dir.path().into();
         args.llm_base_url = format!("{}/keyed", up.base);
         args.llm_api_key = Some(format!("{SECRET}-key"));
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await.unwrap();
+        let db =
+            Db::connect(&unum_test_db::for_path(&dir.path().join("core.db")).await.unwrap()).await.unwrap();
         let store = Store::new(db.clone());
         let auth = oidc::Auth::load().unwrap();
         let hub = env_hub::Environments::open(dir.path().join("environments"), None).await.unwrap();

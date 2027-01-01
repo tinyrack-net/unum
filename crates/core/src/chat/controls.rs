@@ -291,7 +291,7 @@ mod tests {
     }
     #[tokio::test]
     async fn result_budget_tracks_the_model_and_remaining_history_space() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = start(&chats).await?;
         let input =
             json!({"results":[{"id":Uuid::new_v4(),"summary":"hello world ".repeat(600)}]}).to_string();
@@ -315,7 +315,7 @@ mod tests {
 
     #[tokio::test]
     async fn large_results_are_projected_for_sync_wait_and_inbox_without_losing_originals() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
         let a = register(&c)?.0;
@@ -357,7 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_wait_commit_keeps_selection_and_concurrent_completion() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
         assert!(!c.has_background_work());
@@ -396,7 +396,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_save_failure_does_not_publish_success_or_consume_reports() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
         let a = register(&c)?.0;
@@ -409,13 +409,18 @@ mod tests {
         c.persist().await?;
         let mut events = c.open().events;
         let (out, ids) = c.control("subagent_wait", &args).await?;
-        sqlx::query("CREATE TRIGGER reject BEFORE INSERT ON conversation_entries WHEN NEW.stream='history' BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject BEFORE INSERT ON conversation_entries
+             FOR EACH ROW WHEN (NEW.stream = 'history') EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.finish_wait(tool, "wait", out, &ids).await.is_err());
         assert_eq!(c.with(|s| s.stored.reports.len()), 2);
         while let Ok(event) = events.try_recv() {
             assert!(!matches!(event, CoreToClient::ToolResult { ok: true, .. }));
         }
-        sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject ON conversation_entries").execute(&db.pool).await?;
         c.finish(Some(TurnOutcome::Failed)).await?;
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
         assert_eq!(restored.with(|s| s.stored.reports.len()), 2);
@@ -425,7 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_poll_and_invalid_ids_preserve_all_workers() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = start(&chats).await?;
         let jobs = (0..100).map(|_| register(&c)).collect::<Result<Vec<_>>>()?;
         let ids = jobs.iter().map(|j| j.0).collect::<Vec<_>>();
@@ -461,7 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_wakes_once_preserves_unselected_and_never_replays() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
         let (a, _, _rx) = register(&c)?;
@@ -506,7 +511,7 @@ mod tests {
     }
     #[tokio::test]
     async fn controls_are_scoped_and_invalid_batches_never_partially_cancel() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = start(&chats).await?;
         let other = start(&chats).await?;
         let (a, _, rx) = register(&c)?;
@@ -543,7 +548,7 @@ mod tests {
     }
     #[tokio::test]
     async fn lagged_wait_and_paged_history_preserve_status_without_replay() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = start(&chats).await?;
         let (id, _, _rx) = register(&c)?;
@@ -585,7 +590,7 @@ mod tests {
 
     #[tokio::test]
     async fn steering_and_stop_interrupt_without_cancelling_worker() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = start(&chats).await?;
         let (id, _, rx) = register(&c)?;
         let args = json!({"ids":[id],"mode":"all"});

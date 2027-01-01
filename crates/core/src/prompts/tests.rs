@@ -617,7 +617,7 @@ fn an_edited_template_with_a_retired_name_falls_back_to_the_default() {
 
 #[tokio::test]
 async fn saves_compare_revisions_per_owner_and_notify_devices() -> Result<()> {
-    check_saves("sqlite::memory:").await
+    check_saves(&unum_test_db::fresh().await?).await
 }
 
 #[tokio::test]

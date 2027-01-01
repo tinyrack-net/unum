@@ -88,15 +88,10 @@ async fn prepare(
         .ok_or_else(invalid)?;
     let cipher = key.registration_cipher();
     let mut tx = pool.begin().await?;
-    // Serialize first use before reading (SQLite writer / PostgreSQL row lock).
-    sqlx::query(
-        "UPDATE connect_registration SET generation='' WHERE slot=1 AND generation='' AND length(sealed)=0",
-    )
-    .execute(&mut *tx)
-    .await?;
+    // Lock the registration before deciding whether the sole PUT is still available.
     let (generation, sealed, server): (String, Vec<u8>, Vec<u8>) = sqlx::query_as(
         "SELECT r.generation, r.sealed, i.sealed FROM connect_registration r JOIN connect_identity i ON i.slot=r.slot
-         WHERE r.slot=1 AND i.state='ready'",
+         WHERE r.slot=1 AND i.state='ready' FOR UPDATE OF r",
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -396,7 +391,7 @@ mod tests {
             timeout(Duration::from_secs(15), lines.next_line()).await??.ok_or_else(invalid)?.parse()?;
         ensure!(port != 0);
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("restart.db"));
+        let url = unum_test_db::for_path(&dir.path().join("restart.db")).await?;
         let mut saved = None;
         for expected in [Method::PUT, Method::HEAD] {
             let db = Db::connect(&url).await?;
@@ -443,7 +438,7 @@ mod tests {
     #[tokio::test]
     async fn committed_before_put_then_only_head_after_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("central.db"));
+        let url = unum_test_db::for_path(&dir.path().join("central.db")).await?;
         let db = Db::connect(&url).await?;
         let first = boot(&db.pool).await?;
         let mut digest = None;
@@ -471,7 +466,7 @@ mod tests {
             Some(StatusCode::TEMPORARY_REDIRECT),
             Some(StatusCode::SERVICE_UNAVAILABLE),
         ] {
-            let db = Db::connect("sqlite::memory:").await?;
+            let db = Db::connect(&unum_test_db::fresh().await?).await?;
             let first = boot(&db.pool).await?;
             let mut digest = None;
             assert!(mock(&db.pool, &first, Method::PUT, status, &mut digest).await.is_err());
@@ -503,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn generation_key_server_and_origin_are_pinned() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let pool = &db.pool;
         let first = boot(pool).await?;
         // Simulated crash after commit, before dispatch.
@@ -520,22 +515,25 @@ mod tests {
         assert!(prepare(pool, &other, &protector()?).await.is_err());
         assert!(prepare(pool, &first, &IdentityProtector::new(&[2; 32])?).await.is_err());
         for sql in [
-            "UPDATE connect_registration SET generation='',sealed=X''",
+            "UPDATE connect_registration SET generation='',sealed=''::bytea",
             "DELETE FROM connect_registration",
-            "UPDATE connect_registration SET sealed=zeroblob(60)",
+            "UPDATE connect_registration SET sealed=decode(repeat('00',60),'hex')",
         ] {
-            assert!(sqlx::query(sql).execute(pool).await.is_err());
+            let error = sqlx::query(sql).execute(pool).await.unwrap_err();
+            assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("P0001"));
         }
         assert!(original == snapshot(pool).await?);
         assert_eq!(prepare(pool, &first, &protector()?).await?.1, Method::HEAD);
         // Only the synthetic fixture simulates offline row corruption.
-        sqlx::query("DROP TRIGGER connect_registration_immutable").execute(pool).await?;
+        sqlx::query("DROP TRIGGER connect_registration_immutable ON connect_registration")
+            .execute(pool)
+            .await?;
         sqlx::query("UPDATE connect_registration SET generation=$1")
             .bind(Uuid::new_v4().to_string())
             .execute(pool)
             .await?;
         assert!(prepare(pool, &first, &protector()?).await.is_err());
-        sqlx::query("UPDATE connect_registration SET generation=$1,sealed=zeroblob(60)")
+        sqlx::query("UPDATE connect_registration SET generation=$1,sealed=decode(repeat('00',60),'hex')")
             .bind(original.0)
             .execute(pool)
             .await?;
@@ -546,7 +544,7 @@ mod tests {
     #[tokio::test]
     async fn racing_initializers_have_only_one_put() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("race.db"));
+        let url = unum_test_db::for_path(&dir.path().join("race.db")).await?;
         let a = Db::connect(&url).await?;
         let b = Db::connect(&url).await?;
         let first = boot(&a.pool).await?;

@@ -90,8 +90,9 @@ class NativeBuild(unittest.TestCase):
         self.assertEqual(self.commands()[-1], ['flutter', 'build', 'linux', '--debug', '-t',
                                                'integration_test/desktop_test.dart'])
         child = self.run_cmd.call_args.kwargs['env']
-        self.assertEqual(child['UNUM_SERVER'], result['UNUM_TEST_SERVER'])
-        for path in (child['UNUM_ENVD'], result['UNUM_TEST_MODULE']):
+        self.assertNotIn('UNUM_SERVER', child)
+        self.assertNotIn('UNUM_TEST_SERVER', child)
+        for path in (child['UNUM_ENVD'], result['UNUM_TEST_MODULE'], result['UNUM_TEST_SERVER']):
             self.assertTrue(Path(path).is_relative_to(self.root))
             self.assertEqual(Path(path).read_bytes(), b'first')
         self.assertNotIn('UNUM_ENVD', result)

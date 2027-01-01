@@ -73,7 +73,7 @@ check(act(sid, action="snapshot").get("url") == v.get("url") and bool(v.get("url
 hub.delete(f"/sessions/{peer}").raise_for_status()
 v = act(sid, action="navigate", url=SITE + "/echo")
 v2 = act(sid, action="type", ref=ref(v, "Secret"), text="typed")
-check("password or code field" in (v2.get("error") or ""), "typing into a password field is refused")
+check(v2.get("error") == "plain field required", "typing into a password field is refused")
 v = act(sid, action="type", ref=ref(v, "Note"), text="hello note", submit=True)
 check("note: hello note" in v.get("text", ""), "typing works")
 
@@ -223,6 +223,15 @@ class Direct:
         hello = bytes(self.key.public_key) + self.seal('resize', width=width, height=height, scale=scale, touch=touch)
         return self.raw(hello, wait=900)
 
+    def hand_back(self):
+        start = len(self.events)
+        self.send(('return', {}), wait=600)
+        returned = self.end == {'returned': True}
+        check(returned, 'control returns over the stream')
+        if not returned:
+            refused = any(e['type'] == 'return_refused' for e in self.events[start:])
+            raise AssertionError('browser handback refused' if refused else 'browser handback incomplete')
+
     def send(self, *commands, **kw):
         # Acknowledge generously; the server never exceeds its frame window.
         acks = [self.seal('ack') for _ in range(2)]
@@ -312,8 +321,15 @@ d.send(*mouse(.5, .5))
 check('elsewhere' in (d.end or {}).get('error', ''), 'the older connection stops')
 again.send(*tap(.5, .6))
 check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code == 400, 'agent stays locked out while streaming')
+# Viewer typing protects every edited field, not only password inputs.
+start = len(again.events)
 again.send(('return', {}), wait=600)
-check(again.end == {'returned': True}, 'control returns over the stream')
+check(again.end is None and any(e['type'] == 'return_refused' for e in again.events[start:]),
+      'edited text fields keep control with the user after clearing the password')
+for y in (.14, .39):
+    again.send(*tap(.5, y), key('a', 2), key('Backspace'))
+again.send(*tap(.5, .6))
+again.hand_back()
 v = act(sid, action='snapshot')
 log = next((l for l in v['text'].split('\n') if l.startswith('log ')), v['text'])
 check('needle' not in str(v) and '한글' not in log and 'pr1vate' not in str(v),
@@ -323,6 +339,14 @@ check(all(w in log for w in ['click', 'dblclick', 'contextmenu', 'touchstart', '
 check('LEAK' not in log, 'input for another site is dropped')
 check(hub.post(base + '/screenshot').status_code == 400, 'no agent screenshot after private typing')
 
+# Submit before handback so the new document actually echoes viewer input.
+act(sid, action='navigate', url=SITE + '/echo')
+echo = Direct(hub.post(base + '/handoff').raise_for_status().json(), device).open()
+echo.send(key('Tab'), *[text(c) for c in 'viewerprobe'], key('Enter'), wait=700)
+echo.hand_back()
+v = act(sid, action='snapshot')
+check('note: ••••' in v['text'] and 'viewerprobe' not in str(v), 'viewer typing stays masked after submission')
+
 # /help has no viewport meta tag. Chromium fits a desktop layout into the
 # phone; the password field is centered in the visible picture, not at 195x350 CSS pixels.
 act(sid, action='navigate', url=SITE + '/help')
@@ -330,7 +354,7 @@ lease = hub.post(base + '/handoff').raise_for_status().json()
 wide = Direct(lease, device).open(390, 700, 2, True)
 wide.send(*tap(.5, .5), wait=700)
 check(wide.page.get('private'), 'a touch hits the visible field on a scaled-down desktop page')
-wide.send(('return', {}), wait=600)
+wide.hand_back()
 
 act(sid, action='navigate', url=SITE + '/direct')
 lease = hub.post(base + '/handoff').raise_for_status().json()
@@ -342,7 +366,7 @@ n.raw(close=True)
 check(n.end == {'returned': False}, 'leaving the viewer does not return control')
 check(hub.post(base + '/act', json={'action': 'snapshot'}).status_code == 400, 'the page stays paused')
 m = Direct(lease, device).open()
-m.send(('return', {}), wait=600)
+m.hand_back()
 v = act(sid, action='snapshot')
 check(v['url'].endswith('/echo'), 'links, back and forward work')
 hub.post('/browser/reset').raise_for_status()

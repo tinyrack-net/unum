@@ -1,50 +1,14 @@
-name: Unum native binaries
+name: Unum native envd
 on:
   workflow_call:
     inputs:
       platform: { type: string, required: true }
       runner: { type: string, required: true }
       version: { type: string, required: true }
-      package: { type: boolean, required: true }
 permissions:
   contents: read
 
 jobs:
-  server:
-    if: inputs.package
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.13'
-      - name: Validate the Mac runner before packaging, including deferred releases
-        if: inputs.platform == 'darwin-arm64'
-        run: |
-          python -m unittest discover -s scripts -p "test_verify*.py"
-          python scripts/test_capture_contract.py
-          python -m unittest discover -s scripts -p "test_ui_check.py"
-          python scripts/verify.py test --plan rust:unum-proto flutter:loading
-      - run: rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ inputs.platform }}
-      - name: Build native unum-server (including the JavaScript worker)
-        env:
-          UNUM_CONNECT_ORIGIN: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_CONNECT_ORIGIN || '' }}
-          UNUM_CONNECT_PUSH: ${{ github.repository == 'tinyrack-net/unum' && vars.UNUM_CONNECT_ORIGIN != '' && vars.UNUM_CONNECT_PUSH == '1' && '1' || '' }}
-        run: python scripts/release/desktop.py build ${{ inputs.platform }}
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: server-${{ inputs.platform }}
-          path: ${{ env.UNUM_SERVER }}
-          if-no-files-found: error
-          retention-days: 2
-
   envd:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 35

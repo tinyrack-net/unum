@@ -8,25 +8,23 @@ import 'device_link.dart';
 import 'feature.dart';
 import 'location.dart';
 import 'mac_menu.dart';
-import 'local_server.dart';
 import 'this_computer.dart';
 
 /// Everything this platform offers, for Settings → This device and the
 /// device connection. Add a feature here; nothing else changes.
 class DeviceFeatures {
-  DeviceFeatures._(this.link, this.computer, this.server);
+  DeviceFeatures._(this.link, this.computer);
 
-  factory DeviceFeatures.inert() => DeviceFeatures._(DeviceLink([]), null, null);
+  factory DeviceFeatures.inert() => DeviceFeatures._(DeviceLink([]), null);
 
   final DeviceLink link;
 
   /// Desktop only: this computer as an environment.
   final ThisComputer? computer;
-  final LocalServer? server;
 
   bool get isEmpty => link.features.isEmpty && computer == null;
 
-  static DeviceFeatures create({required Future<void> Function() quit, LocalServer? localServer}) {
+  static DeviceFeatures create({required Future<void> Function() quit}) {
     final features = <PlatformFeature>[];
     final link = DeviceLink(features);
     ThisComputer? computer;
@@ -43,7 +41,7 @@ class DeviceFeatures {
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       features.add(LocationFeature());
     }
-    return DeviceFeatures._(link, computer, computer == null ? null : localServer ?? LocalServer());
+    return DeviceFeatures._(link, computer);
   }
 
   Future<void> init() async {
@@ -62,7 +60,6 @@ class DeviceFeatures {
       await computer?.stop();
     } finally {
       link.dispose();
-      await server?.stop();
     }
   }
 

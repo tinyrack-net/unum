@@ -328,8 +328,10 @@ async fn waits_are_bounded_and_share_the_tab() -> Result<()> {
     assert!(!matched && view.text.contains("Loading"));
     assert!((Duration::from_millis(1_000)..Duration::from_secs(6)).contains(&begin.elapsed()));
     assert!(!site.wait(Some("Done"), None, 0).await?.1);
+    let extended = site.wait(Some("Loading"), None, 600_000);
+    assert!(tokio::time::timeout(Duration::from_secs(5), extended).await??.1);
     let page = site.session.target(None).await?;
-    let long = Duration::from_millis(30_001);
+    let long = Duration::MAX;
     assert!(site.session.wait(page, WaitFor::new(Some("a"), None)?, long).await.is_err());
 
     // Field values never count, so a wait cannot confirm a guess.

@@ -57,33 +57,6 @@ jobs:
           python3 scripts/release/verify_published.py
         shell: bash
 
-  web:
-    if: needs.version.outputs.platform != 'android' && needs.version.outputs.platform != 'ios'
-    needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with:
-          flutter-version: ${{ needs.version.outputs.flutter }}
-          channel: stable
-          cache: true
-      - run: flutter pub get --enforce-lockfile
-      - run: flutter build web --release --no-pub --no-web-resources-cdn
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: web
-          path: app/build/web/
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 2
-
   # Independent chains avoid a matrix-wide barrier before desktop packaging.
   native-linux-amd64:
     needs: version
@@ -93,10 +66,9 @@ jobs:
       platform: linux-amd64
       runner: ubuntu-24.04
       version: ${{ needs.version.outputs.version }}
-      package: true
 
   desktop-linux-amd64:
-    needs: [version, native-linux-amd64, web]
+    needs: [version, native-linux-amd64]
     uses: ./.github/workflows/desktop.yml
     with:
       platform: linux-amd64
@@ -126,10 +98,9 @@ jobs:
       platform: linux-arm64
       runner: ubuntu-24.04-arm
       version: ${{ needs.version.outputs.version }}
-      package: true
 
   desktop-linux-arm64:
-    needs: [version, native-linux-arm64, web]
+    needs: [version, native-linux-arm64]
     uses: ./.github/workflows/desktop.yml
     with:
       platform: linux-arm64
@@ -159,10 +130,9 @@ jobs:
       platform: windows-amd64
       runner: windows-2025
       version: ${{ needs.version.outputs.version }}
-      package: true
 
   desktop-windows-amd64:
-    needs: [version, native-windows-amd64, web]
+    needs: [version, native-windows-amd64]
     uses: ./.github/workflows/desktop.yml
     with:
       platform: windows-amd64
@@ -191,10 +161,9 @@ jobs:
       platform: windows-arm64
       runner: windows-11-arm
       version: ${{ needs.version.outputs.version }}
-      package: true
 
   desktop-windows-arm64:
-    needs: [version, native-windows-arm64, web]
+    needs: [version, native-windows-arm64]
     uses: ./.github/workflows/desktop.yml
     with:
       platform: windows-arm64
@@ -223,10 +192,9 @@ jobs:
       platform: darwin-arm64
       runner: macos-26
       version: ${{ needs.version.outputs.version }}
-      package: true
 
   desktop-darwin-arm64:
-    needs: [version, native-darwin-arm64, web]
+    needs: [version, native-darwin-arm64]
     uses: ./.github/workflows/desktop.yml
     with:
       platform: darwin-arm64

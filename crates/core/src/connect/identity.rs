@@ -155,9 +155,7 @@ async fn fresh_key_policy(conn: &mut sqlx::AnyConnection) -> Result<bool> {
 /// Hold the Core writer lock across provisioning. Neither a missing singleton nor a
 /// legacy or damaged installation is evidence of first use.
 pub(super) async fn allow_key_creation(conn: &mut sqlx::AnyConnection) -> Result<bool> {
-    sqlx::query("UPDATE connect_identity SET state='fresh' WHERE slot=1 AND state='fresh'")
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query("SELECT slot FROM connect_identity WHERE slot=1 FOR UPDATE").fetch_one(&mut *conn).await?;
     let state: String = sqlx::query_scalar(
         "SELECT i.state FROM connect_identity i CROSS JOIN connect_registration r
         CROSS JOIN connect_settings s WHERE s.slot=1 AND i.slot=1 AND r.slot=1
@@ -178,11 +176,6 @@ pub(crate) async fn prepare(
     let Some(protector) = opt_in else { return Ok(None) };
     ensure!(!any_manual_setting, "manual and automatic Connect identities conflict");
     let mut tx = pool.begin().await?;
-    // First statement obtains SQLite's writer lock or locks the fresh row on
-    // PostgreSQL. A racing initializer reads the committed winner instead.
-    sqlx::query("UPDATE connect_identity SET state='fresh' WHERE slot=1 AND state='fresh'")
-        .execute(&mut *tx)
-        .await?;
     let identity = prepare_locked(&mut tx, protector).await?;
     tx.commit().await?;
     Ok(Some(identity))
@@ -194,7 +187,7 @@ pub(super) async fn prepare_locked(
     protector: &IdentityProtector,
 ) -> Result<Prepared> {
     let (state, sealed): (String, Vec<u8>) =
-        sqlx::query_as("SELECT state,sealed FROM connect_identity WHERE slot=1")
+        sqlx::query_as("SELECT state,sealed FROM connect_identity WHERE slot=1 FOR UPDATE")
             .fetch_one(&mut *conn)
             .await?;
     let identity = match state.as_str() {
@@ -241,7 +234,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_first_use_then_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("identity.db"));
+        let url = unum_test_db::for_path(&dir.path().join("identity.db")).await?;
         let a = Db::connect(&url).await?;
         let b = Db::connect(&url).await?;
         let key = IdentityProtector::new(&[7; 32])?;
@@ -278,7 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_key_corruption_and_deletion_never_reissue() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let pool = &db.pool;
         let key = IdentityProtector::new(&[5; 32])?;
         prepare(pool, Some(&key), false).await?;
@@ -305,7 +298,7 @@ mod tests {
     async fn refuse_manual_and_prior_bindings() -> Result<()> {
         let key = IdentityProtector::new(&[8; 32])?;
         for legacy in [true, false] {
-            let db = Db::connect_until("sqlite::memory:", 56).await?;
+            let db = Db::connect_until(&unum_test_db::fresh().await?, 56).await?;
             if !legacy {
                 db.migrate().await?;
             }
@@ -322,7 +315,7 @@ mod tests {
             assert!(prepare(&db.pool, Some(&key), false).await.is_err());
             assert!(blob(&db.pool).await?.is_empty());
         }
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         assert!(prepare(&db.pool, Some(&key), true).await.is_err());
         assert!(blob(&db.pool).await?.is_empty());
         Ok(())
@@ -357,15 +350,17 @@ mod tests {
 
     #[tokio::test]
     async fn failed_write_rolls_back_and_reset_is_rejected() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let key = IdentityProtector::new(&[2; 32])?;
-        sqlx::query("CREATE TRIGGER reject_write BEFORE UPDATE ON connect_identity WHEN NEW.state='ready' BEGIN SELECT RAISE(ABORT,'test'); END").execute(&db.pool).await?;
+        sqlx::query("ALTER TABLE connect_identity ADD CONSTRAINT reject_write CHECK (state <> 'ready')")
+            .execute(&db.pool)
+            .await?;
         assert!(prepare(&db.pool, Some(&key), false).await.is_err());
         assert!(blob(&db.pool).await?.is_empty());
-        sqlx::query("DROP TRIGGER reject_write").execute(&db.pool).await?;
+        sqlx::query("ALTER TABLE connect_identity DROP CONSTRAINT reject_write").execute(&db.pool).await?;
         prepare(&db.pool, Some(&key), false).await?;
         assert!(
-            sqlx::query("UPDATE connect_identity SET state='fresh',sealed=X''")
+            sqlx::query("UPDATE connect_identity SET state='fresh',sealed=''::bytea")
                 .execute(&db.pool)
                 .await
                 .is_err()

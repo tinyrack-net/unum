@@ -9,9 +9,13 @@ use unum_proto::client::{
     Account, AccountPatch, CreateAccount, PasswordResetCode, ProfilePatch, ResetPasswordRequest,
 };
 
+mod resources;
+pub(crate) use resources::load_resources;
+
 pub(crate) fn routes() -> Router {
     Router::new()
         .route("/me", get(me).patch(profile))
+        .route("/admin/resources", get(resources::read).put(resources::update))
         .route("/admin/users", get(users).post(create))
         .route("/admin/users/{id}", axum::routing::patch(update))
         .route("/admin/users/{id}/sessions", delete(revoke))
@@ -282,7 +286,10 @@ async fn update(
     change(&app, a, req).await
 }
 
-fn disconnect(app: &AppState, _revoked: Vec<Uuid>) {
+fn disconnect(app: &AppState, revoked: Vec<Uuid>) {
+    for session in revoked {
+        app.runtime.deliveries.revoke(app.owner, session);
+    }
     app.diagnostics.clear();
     app.devices.clear();
 }
@@ -422,7 +429,7 @@ mod tests {
     #[tokio::test]
     async fn primary_and_directory_survive_rename_and_restart() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("directory.db"));
+        let url = unum_test_db::for_path(&dir.path().join("directory.db")).await?;
         let db = Db::connect(&url).await?;
         let admin = bootstrap(&db, "").await?;
         assert_eq!(admin.email, "admin@localhost.invalid");
@@ -456,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn shared_directory_keeps_session_reset_and_settings_scoped() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("shared.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("shared.db")).await?).await?;
         let admin = bootstrap(&db, " Owner@Example.org ").await?;
         assert_eq!(admin.id, crate::PRIMARY);
         assert_eq!(admin.email, "owner@example.org");

@@ -19,9 +19,27 @@ import time
 
 from integration_stack import _stop, _lock_path
 from verify_lock import file_lock
+from wal_probe import check_upload_crash
 
 ROOT = Path(__file__).resolve().parents[1]
-DATABASES = {'unum': 'DATABASE_URL', 'hub': 'HUB_DATABASE_URL', 'vault': 'VAULT_DATABASE_URL'}
+DATABASES = ('core', 'hub', 'vault')
+SOCKET = '/var/run/postgresql'
+OVERLAY = """services:
+  core:
+    restart: "no"
+    read_only: true
+    volumes: !override
+      - postgres-socket:/var/run/postgresql:ro
+    environment:
+      CORE_SETUP_CODE: TEST-ONLY
+      VAULT_KEY_FILE: /run/secrets/vault_key
+    secrets: [vault_key]
+  postgres:
+    restart: "no"
+secrets:
+  vault_key:
+    file: ${VAULT_KEY_PATH:?}
+"""
 MOTO = '''from moto.server import create_backend_app
 from werkzeug.serving import make_server
 s = make_server('0.0.0.0', 0, create_backend_app('s3'), threaded=True)
@@ -33,11 +51,6 @@ s.serve_forever()
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
-
-
-def databases(env, prefix=''):
-    for db, variable in DATABASES.items():
-        env[variable] = f'postgres://unum:unum@postgres/{prefix}{db}'
 
 
 def claim(source, env):
@@ -80,11 +93,10 @@ def environment(source):
                'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'DOCKER_CONFIG', 'DOCKER_CONTEXT',
                'DOCKER_HOST', 'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'DOCKER_TLS', 'DOCKER_API_VERSION'}
     env = {k: v for k, v in source.items() if k.upper() in allowed or k.startswith('LC_')}
-    env.update(ENV_FILE=str(empty), UNUM_PORT='0', UNUM_BIND='127.0.0.1', POSTGRES_PASSWORD='unum',
+    env.update(ENV_FILE=str(empty), UNUM_PORT='0', UNUM_BIND='127.0.0.1',
                CORE_FILES_S3_BUCKET='test', AWS_REGION='us-east-1', AWS_ALLOW_HTTP='true',
                AWS_ACCESS_KEY_ID='test', AWS_SECRET_ACCESS_KEY='test', AWS_EC2_METADATA_DISABLED='true',
                S3_IGNORE_SUBDOMAIN_BUCKETNAME='true', NO_PROXY='127.0.0.1,localhost', PYTHONUTF8='1')
-    databases(env)
     return env
 
 
@@ -145,15 +157,14 @@ def ready(client, base):
 class Stack:
     def __init__(self, tmp, env):
         self.env = env
+        self.ownership_conflict = False
         self.manifest = tmp / 'runs.json'
         overlay = tmp / 'test.yaml'
-        # compose.test adds a browser dependency; remove it before dropping that service.
-        overlay.write_text('services:\n  core:\n    depends_on: !reset []\n    restart: "no"\n    environment:\n'
-                           '      CORE_SETUP_CODE: TEST-ONLY\n', encoding='utf-8')
+        overlay.write_text(OVERLAY, encoding='utf-8')
         self.compose = ['docker', 'compose', '-p', env['STACK'], '--env-file', env['ENV_FILE'],
                         '-f', 'deploy/compose.yaml', '-f', 'deploy/compose.test.yaml',
-                        '-f', 'deploy/compose.external.yaml', '-f', str(overlay),
-                        '-f', 'deploy/compose.browser-disabled.yaml', '--profile', 'postgres']
+                        '-f', 'deploy/compose.no-cdp-test.yaml', '-f', 'deploy/compose.browser-disabled.yaml',
+                        '-f', 'deploy/compose.s3.yaml', '-f', str(overlay)]
 
     def run(self, *args, data=None, timeout=120):
         return subprocess.run(args, cwd=ROOT, env=self.env, check=True, input=data,
@@ -162,22 +173,68 @@ class Stack:
     def call(self, *args, **kwargs):
         return self.run(*self.compose, *args, **kwargs)
 
-    def pg(self, sql, db='unum'):
-        return self.call('exec', '-T', 'postgres', 'psql', '-U', 'unum', '-d', db,
-                         '-At', '-v', 'ON_ERROR_STOP=1', '-c', sql).decode().strip()
+    def teardown(self):
+        # Even a valid runner reservation cannot authorize a foreign container.
+        if not self.ownership_conflict:
+            self.call('down', '-t', '1', '-v', timeout=45)
 
-    def resources(self, prefix=''):
-        # Pools are lazy. Exclude the local observer and background processes.
+    def inspect(self, service):
+        cid = self.call('ps', '-q', service).decode().strip()
+        require(re.fullmatch('[0-9a-f]{64}', cid), f'Missing {service} container')
+        info, = json.loads(self.run('docker', 'inspect', cid))
+        labels = info['Config'].get('Labels') or {}
+        if (info['Id'] != cid or labels.get('com.docker.compose.project') != self.env['STACK']
+                or labels.get('com.docker.compose.service') != service):
+            self.ownership_conflict = True
+            raise RuntimeError(f'Unexpected {service} owner; skipping teardown')
+        require(info['State']['Running'] and not info['RestartCount'], f'Unexpected {service} container')
+        return info
+
+    def pg(self, sql, db='core', *, admin=False):
+        # Match the server's peer UID. Only the isolated DBA handles cluster operations.
+        user, role = ('postgres', 'postgres') if admin else ('65532:65532', db)
+        return self.call('exec', '-T', '--user', user, 'postgres', 'psql', '-X', '-h', SOCKET,
+                         '-U', role, '-d', db, '-At', '-v', 'ON_ERROR_STOP=1', '-c', sql).decode().strip()
+
+    def check_postgres(self):
+        info = self.inspect('postgres')
+        require(info['Config']['Image'] == 'postgres:18.7' and info['HostConfig']['NetworkMode'] == 'none'
+                and not info['HostConfig'].get('PortBindings'), 'Expected isolated PostgreSQL 18.7')
+        for db in DATABASES:
+            restricted = self.pg("""SELECT current_user=current_database() AND inet_client_addr() IS NULL
+                AND current_setting('listen_addresses')='' AND current_setting('server_version_num')='180007'
+                AND rolcanlogin AND NOT (rolsuper OR rolinherit OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+                AND NOT pg_has_role(current_user,'unum_role_admin','SET')
+                AND NOT EXISTS (SELECT FROM pg_database WHERE datname<>current_database()
+                    AND datallowconn AND has_database_privilege(current_user,oid,'CONNECT'))
+                FROM pg_roles WHERE rolname=current_user""", db)
+            require(restricted == 't', f'Expected restricted peer login for {db}')
+        require(self.pg("""SELECT has_function_privilege('unum_broker.issue(uuid)','EXECUTE')
+            AND has_function_privilege('unum_broker.fence(uuid)','EXECUTE')
+            AND NOT has_table_privilege('unum_broker.issued','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+            AND NOT has_schema_privilege('unum_broker','CREATE')""") == 't', 'Invalid broker privileges')
+
+    def check_issued(self):
+        # The broker registry is deliberately invisible to the application.
+        count = self.pg("""SELECT count(*) FROM unum_broker.issued i
+            JOIN pg_roles r ON r.oid=i.role_oid
+            JOIN public.unum_capsule_stores s ON s.store_id=i.sid::text
+            WHERE s.capsule='ledger' AND s.state='active' AND NOT i.fenced AND r.rolcanlogin
+            AND r.rolname=CASE i.slot WHEN 'r' THEN s.reader WHEN 'w' THEN s.writer ELSE s.migrator END
+            AND has_database_privilege(r.oid,current_database(),'CONNECT')""", admin=True)
+        require(count == '3', 'Invalid broker role bindings')
+
+    def resources(self):
         schemas = {}
         for db in DATABASES:
-            name = prefix + db
             schemas[db] = self.pg("SELECT string_agg(nspname, ',' ORDER BY nspname) "
-                                  "FROM pg_namespace WHERE nspname !~ '^pg_'", name)
+                                  "FROM pg_namespace WHERE nspname !~ '^pg_'", db)
             count = int(self.pg('SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() '
-                                "AND client_addr IS NOT NULL AND backend_type='client backend'", name))
-            cap = 10 if db == 'unum' else 5
-            print(f'{name}: {count}/{cap} connections; schemas: {schemas[db]}', file=sys.stderr)
-            require(1 <= count <= cap, f'{name} pool outside budget')
+                                "AND usename=current_user AND pid<>pg_backend_pid() "
+                                "AND client_addr IS NULL AND backend_type='client backend'", db))
+            cap = 10 if db == 'core' else 5
+            print(f'{db}: {count}/{cap} connections; schemas: {schemas[db]}', file=sys.stderr)
+            require(1 <= count <= cap, f'{db} pool outside budget')
         return schemas
 
     def start(self, client):
@@ -187,20 +244,26 @@ class Stack:
         require(re.fullmatch(r'127\.0\.0\.1:[0-9]+', address), 'Expected loopback core port')
         self.base = 'http://' + address
         ready(client, self.base)
-        cid = self.call('ps', '-q', 'core').decode().strip()
-        require(cid, 'Missing core container')
-        info, = json.loads(self.run('docker', 'inspect', cid))
-        require(info['HostConfig']['ReadonlyRootfs'] and info['State']['Running']
-                and not info['RestartCount'] and all(m['Type'] != 'volume' and m.get('RW') is False for m in info['Mounts']),
-                'Expected running read-only core without volumes or restarts')
-        return cid
+        info = self.inspect('core')
+        mounts = info['Mounts']
+        sockets = [m for m in mounts if m['Type'] == 'volume' and m.get('Destination') == SOCKET
+                   and m.get('Name') == self.env['STACK'] + '_postgres-socket']
+        require(info['HostConfig']['ReadonlyRootfs'] and len(sockets) == 1
+                and all(m.get('RW') is False and (m in sockets or m['Type'] == 'bind') for m in mounts),
+                'Expected read-only core with only its peer socket volume')
+        return info['Id']
 
     def recovery(self, token, phase):
         self.run(sys.executable, 'scripts/background_recovery.py', self.base, phase,
                  str(self.manifest), data=token.encode('ascii'))
 
     def restore(self, victim):
-        self.call('kill', '-s', 'SIGKILL', 'core')
+        # Never re-resolve a service name for the signal: Compose could otherwise
+        # kill a replacement between the identity check and the kill command.
+        if self.call('ps', '-q', 'core').decode().strip() != victim:
+            self.ownership_conflict = True
+            raise RuntimeError('Core replaced before kill; skipping teardown')
+        self.run('docker', 'kill', '-s', 'SIGKILL', victim)
         require(self.run('docker', 'wait', victim, timeout=20).strip() == b'137', 'Expected SIGKILL')
         # Check durable state, not just the final WebSocket frame.
         state = self.pg("""SELECT (SELECT count(*) FROM conversations WHERE running=2),
@@ -209,14 +272,22 @@ class Stack:
             (SELECT string_agg(report->>'title', ',') FROM conversations,
              jsonb_array_elements(background_reports::jsonb) report)""")
         require(state == '1|1|RecoveryKeep', 'Unexpected stopped-server state')
+        print('Core SIGKILL confirmed (137); pending recovery state verified.', file=sys.stderr)
+        # Same cluster: keep broker role OIDs and memberships. --create preserves
+        # database ACLs and ownership; peer sameuser requires the original names.
+        execute = ('exec', '-T', '--user', 'postgres', 'postgres')
+        dumps = {}
         for db in DATABASES:
-            self.pg('CREATE DATABASE restored_' + db)
-            # Keep the small synthetic dump binary and in memory. Check both exit codes.
-            dump = self.call('exec', '-T', 'postgres', 'pg_dump', '-U', 'unum', db)
-            require(dump, 'Empty PostgreSQL dump')
-            self.call('exec', '-T', 'postgres', 'psql', '-U', 'unum', '-v', 'ON_ERROR_STOP=1',
-                      '-d', 'restored_' + db, data=dump)
-        databases(self.env, 'restored_')
+            dumps[db] = self.call(*execute, 'pg_dump', '-h', SOCKET, '-U', 'postgres', '--create', db)
+            require(dumps[db], 'Empty PostgreSQL dump')
+        for db, dump in dumps.items():
+            self.pg(f'ALTER DATABASE {db} ALLOW_CONNECTIONS false', 'postgres', admin=True)
+            self.pg(f'ALTER DATABASE {db} RENAME TO original_{db}', 'postgres', admin=True)
+            self.call(*execute, 'psql', '-X', '-h', SOCKET, '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
+                      '-d', 'postgres', data=dump)
+        self.check_postgres()
+        self.check_issued()
+        print('Restored core, hub and vault; broker role bindings verified.', file=sys.stderr)
 
 
 class API:
@@ -294,7 +365,7 @@ def connect_seed():
         WHERE slot=1 AND state='fresh' AND length(sealed)=0"""
     yield f"""UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000065',
         sealed=decode('{'ab' * 60}','hex') WHERE slot=1 AND generation='' AND length(sealed)=0"""
-    # Exercise the one-time origin transition on both database engines.
+    # Exercise the one-time origin transition on PostgreSQL.
     yield """UPDATE connect_settings SET custom_origin=1,restore_keys=1,origin_revision=1,
         origin='https://relay.invalid',policy=1,revision=1
         WHERE slot=1 AND enabled=0 AND revision=0 AND origin IS NULL AND custom_origin=0 AND restore_keys=0"""
@@ -383,6 +454,27 @@ def connect_state(pg, keep, drop=False):
                 'Incorrect persisted Connect grants or pending invite')
 
 
+STORE = """export default {async fetch(r,{db}) {
+    switch (new URL(r.url).pathname) {
+        case '/api/setup': await db.migrate(1,'CREATE TABLE tally(n bigint primary key)'); break;
+        case '/api/write': await db.execute('INSERT INTO tally(n) VALUES($1)',[6]); break;
+        case '/api/read': return Response.json(await db.query('SELECT n FROM tally'));
+        default: return new Response(null,{status:404});
+    }
+    return Response.json(true);
+}}"""
+
+
+def store_request(admin, action, generation):
+    method = 'GET' if action == 'read' else 'POST'
+    result = admin.post('capsules/ledger/http', revision=1, generation=generation,
+                        request=dict(method=method, path='/api/' + action)).json()
+    response = result['response']
+    require(response['status'] == 200 and result['generation'] == generation + (method == 'POST')
+            and json.loads(response['body']) == ([{'n': 6}] if method == 'GET' else True),
+            f'Incorrect capsule PostgreSQL {action}')
+
+
 def seed(stack, admin):
     admin.post('envs', name='desktop')
     admin.post('envs', name='temporary')
@@ -391,9 +483,15 @@ def seed(stack, admin):
     primary = '(SELECT id FROM accounts WHERE is_primary=1)'
     stack.pg(f"""INSERT INTO model_catalog(owner_id,key,window_size,output_limit,updated_at)
         VALUES ({primary},'test-output',200000,53123,1);
-        INSERT INTO capsule_ids(owner_id,id) VALUES ({primary},'counter'),({primary},'site');
+        INSERT INTO capsule_ids(owner_id,id) VALUES ({primary},'counter'),({primary},'site'),({primary},'ledger');
         INSERT INTO capsule_projects(owner_id,id,title,code,storage) VALUES ({primary},'counter','Counter',
-        'export default async (f,c)=>{{if(f.add){{await c.DB.prepare(''CREATE TABLE tally(n INTEGER)'').run();await c.DB.prepare(''INSERT INTO tally VALUES (?)'').bind(6).run()}}return String((await c.storage.get(''n''))+(await c.DB.prepare(''SELECT n FROM tally'').first()).n)}}','{{"n":7}}')""")
+        'export default async (f,c)=>{{if(f.add)await c.storage.set(''n'',6+await c.storage.get(''n''));return String(await c.storage.get(''n''))}}','{{"n":7}}')""")
+    files = json.dumps({'server.js': STORE, 'capsule.json': '{"database":true,"tools":{}}',
+                        'public/index.html': '<p>Ledger</p>'})
+    stack.pg(f"""INSERT INTO capsule_projects(owner_id,id,title,code,files,epoch)
+        VALUES ({primary},'ledger','Ledger','',$files${files}$files$,gen_random_uuid()::text)""")
+    store_request(admin, 'setup', 0)
+    store_request(admin, 'write', 1)
     result = admin.post('capsules/counter/run', revision=1, generation=0, fields={'add': 'yes'})
     require(result.json()['html'] == '13', 'Counter seed failed')
     # Seed a prior source as an approved edit would, then exercise real owner API writes.
@@ -424,11 +522,11 @@ def verify_restore(stack, admin, member, obj, probe, ident):
     for path in ('envs', 'vault/secrets'):
         require([r['name'] for r in member.get(path)] == ['member'], f'Incorrect member {path}')
 
-    def sql(query):
-        return stack.pg(query, 'restored_unum')
+    store_request(admin, 'read', 2)
+    sql = stack.pg
 
     require(stack.pg(f"SELECT count(*) FROM vault_connect_keys WHERE slot=1 AND sealed=decode('{'ba' * 93}','hex')",
-                     'restored_vault') == '1', 'Incorrect restored Vault Connect envelope')
+                     'vault') == '1', 'Incorrect restored Vault Connect envelope')
     connect_state(sql, True)
     require([d['id'] for d in member.get('connect/devices')] == [KEEP_DEVICE],
             'Incorrect restored Connect devices')
@@ -462,8 +560,10 @@ def verify_restore(stack, admin, member, obj, probe, ident):
     require(re.search(r'^0\|.*Server restarted', turn, re.M), 'Interrupted turn not recovered')
 
 
-def scenario(stack, client, mock_port):
+def scenario(stack, client, mock_port, moto_port):
     stack.call('up', '-d', '--wait', '--no-deps', '--no-build', 'postgres')
+    stack.check_postgres()
+    pg_id = stack.inspect('postgres')['Id']
     victim = stack.start(client)
     admin, member = API(stack, client), API(stack, client)
     draft = admin.post('llm/connections/check', setup=dict(setup_code='TEST-ONLY'), connection=dict(
@@ -486,13 +586,16 @@ def scenario(stack, client, mock_port):
     member.request('DELETE', 'connect/devices/' + DROP_DEVICE, status=204)
     connect_state(stack.pg, True)
     probe, ident = seed(stack, admin)
+    stack.check_issued()
+    seeded = stack.resources()  # Includes the intentional capsule schema.
     stack.recovery(admin.token, 'before')
-    require(stack.call('ps', '-q', 'core').decode().strip() == victim, 'Core replaced before kill')
     stack.restore(victim)
-    require(stack.start(client) != victim, 'Core was not recreated')
+    replacement = stack.start(client)
+    require(replacement != victim, 'Core was not recreated')
     stack.recovery(admin.token, 'after')
-    require(stack.resources('restored_') == baseline, 'Schemas changed after restore')
+    require(stack.resources() == seeded, 'Schemas changed after restore')
     verify_restore(stack, admin, member, obj, probe, ident)
+    check_upload_crash(stack, admin, replacement, pg_id, moto_port)
 
 
 def check(env):
@@ -510,8 +613,8 @@ def check(env):
         client = cleanup.enter_context(httpx.Client(timeout=20, trust_env=False))
         client.put(f'http://127.0.0.1:{port}/test', timeout=20).raise_for_status()
         stack = Stack(tmp, env)
-        cleanup.callback(stack.call, 'down', '-t', '1', '-v', timeout=45)
-        scenario(stack, client, mock_port)
+        cleanup.callback(stack.teardown)
+        scenario(stack, client, mock_port, port)
     print('PostgreSQL restore, interrupted turn, S3 round trip and persistent unlink passed.')
 
 

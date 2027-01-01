@@ -1,47 +1,29 @@
 #!/usr/bin/env bash
-# Rebuild and redeploy the local stack on http://localhost:7000 with fresh data.
-#
-#   scripts/dev-deploy.sh            # server (all roles + web client)
-#   scripts/dev-deploy.sh --all      # also the Chromium image
-#   DB=postgres scripts/dev-deploy.sh  # use the compose Postgres instead of SQLite
-#
-# The server comes up unconfigured with the fixed setup code from
-# CORE_SETUP_CODE in deploy/.env (default DEV-SETUP), and the printed URL
-# pre-fills it together with the dev admin password (DEV_PASSWORD, default
-# 00000000).
+# Rebuild the worktree-local Compose stack without resetting either data volume.
+# scripts/dev-deploy.sh [--all]   # --all also rebuilds Chromium
 set -euo pipefail
 cd "$(dirname "$0")/.."
-compose=(docker compose -f deploy/compose.yaml)
-if [[ "${DB:-sqlite}" == "postgres" ]]; then
-  compose+=(--profile postgres)
-  export DATABASE_URL=postgres://unum:unum@postgres/unum
-  export HUB_DATABASE_URL=postgres://unum:unum@postgres/hub
-  export VAULT_DATABASE_URL=postgres://unum:unum@postgres/vault
-fi
+[[ $# == 0 || ( $# == 1 && $1 == --all ) ]] || { echo "usage: $0 [--all]" >&2; exit 2; }
 
-grep -q '^CORE_SETUP_CODE=' deploy/.env || echo 'CORE_SETUP_CODE=DEV-SETUP' >>deploy/.env
-code=$(sed -n 's/^CORE_SETUP_CODE=//p' deploy/.env)
-# Admin password pre-filled by the printed URL (client-side only).
-password=${DEV_PASSWORD:-00000000}
-
-if [[ "${1:-}" == "--all" ]]; then
+# Compose owns the three private PostgreSQL socket URLs and readiness checks.
+# Never import deployment settings or share images/volumes with another checkout.
+project="unum-dev-$(pwd -P | git hash-object --stdin)"
+case "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" in
+  unix:///*|npipe:///*) ;;
+  *) echo 'A local Docker context is required' >&2; exit 2 ;;
+esac
+[[ -z ${DOCKER_HOST:-} ]] || { echo 'Unset DOCKER_HOST for local deployment' >&2; exit 2; }
+mkdir -p .tmp
+empty=$(mktemp "$PWD/.tmp/dev-compose.XXXXXXXX")
+trap 'rm -f -- "$empty"' EXIT
+export UNUM_BIND=127.0.0.1 UNUM_PORT=7000 UNUM_IMAGE_TAG="$project" ENV_FILE="$empty"
+unset COMPOSE_PROFILES BROWSER_SECCOMP_PROFILE
+compose=(docker compose --env-file "$empty" -p "$project" -f deploy/compose.yaml)
+if [[ ${1:-} == --all ]]; then
   "${compose[@]}" build --quiet
 else
   "${compose[@]}" build --quiet core
 fi
-
-# Reset server data only.
-"${compose[@]}" down --remove-orphans >/dev/null 2>&1
-docker compose -f deploy/compose.yaml --profile postgres down >/dev/null 2>&1
-docker volume rm unum_server-data unum_postgres-data >/dev/null 2>&1 || true
-if [[ "${DB:-sqlite}" == "postgres" ]]; then
-  "${compose[@]}" up -d --wait postgres >/dev/null 2>&1
-fi
-"${compose[@]}" up -d >/dev/null 2>&1
-
-for _ in $(seq 60); do
-  curl -sf http://127.0.0.1:7000/api/status >/dev/null && break
-  sleep 0.5
-done
-curl -sf http://127.0.0.1:7000/api/status >/dev/null || { "${compose[@]}" logs core | tail -20; exit 1; }
-echo "deployed: http://localhost:7000/?setup_code=$code&password=$password"
+"${compose[@]}" up -d --wait
+curl --noproxy 127.0.0.1 -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:7000/api/status >/dev/null
+echo "deployed: http://localhost:7000/ (project: $project)"

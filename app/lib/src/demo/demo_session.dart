@@ -741,6 +741,72 @@ class DemoBackend implements LocalBackend {
   late final resources = <String, Object>{
     '/api/me': _accounts.first,
     '/api/admin/users': _accounts,
+    '/api/admin/resources': <String, dynamic>{
+      'revision': 1,
+      'settings': [
+        for (final (key, value, low, high, unit) in const [
+          ('heapMiB', 256, 32, 4096, 'MiB'),
+          ('activeSeconds', 30, 1, 3600, 's'),
+          ('wallSeconds', 600, 1, 86400, 's'),
+          ('workers', 4, 1, 128, 'count'),
+          ('sqlCalls', 0, 0, 9007199254740991, 'count'),
+          ('sqlMillis', 2000, 0, 9007199254740991, 'ms'),
+          ('dataCalls', 0, 0, 9007199254740991, 'count'),
+          ('toolCalls', 256, 0, 9007199254740991, 'count'),
+          ('fetchSeconds', 20, 1, 3600, 's'),
+          ('connectSeconds', 5, 1, 3600, 's'),
+          ('browserTabs', 12, 1, 256, 'count'),
+          ('browserWaitSeconds', 30, 1, 600, 's'),
+          ('toolResponseMiB', 8, 1, 12, 'MiB'),
+          ('toolTotalMiB', 64, 1, 4096, 'MiB'),
+          ('fetchStreams', 8, 1, 9007199254740991, 'count'),
+          ('readIdleSeconds', 30, 1, 86400, 's'),
+          ('writeIdleSeconds', 30, 1, 86400, 's'),
+          ('bridgeIdleSeconds', 120, 1, 86400, 's'),
+          ('transferSeconds', 0, 0, 86400, 's'),
+        ])
+          <String, dynamic>{
+            'key': key,
+            'value': key == 'heapMiB' ? 512 : value,
+            'defaultValue': value,
+            'min': low,
+            'max': high,
+            'unit': unit,
+          },
+      ],
+      'catalog': [
+        for (final (key, group, kind, value, reason) in const [
+          ('runtime.stack', 'runtime', 'engine', 'QuickJS stack · 2 MiB', 'memory'),
+          ('runtime.ipc', 'runtime', 'deferred', 'IPC frame · 16 MiB', 'wire'),
+          ('storage.pool', 'storage', 'fixed', 'Core DB pool · PostgreSQL 10', 'memory'),
+          ('network.headers', 'network', 'fixed', 'HTTP headers · 32 KiB', 'protocol'),
+          ('network.vault', 'network', 'security', 'Vault · HTTPS / TLS only', 'isolation'),
+          ('capsule.path', 'capsule', 'fixed', 'Source path · view 200 B / tool 240 B', 'input'),
+          ('browser.transfer', 'browser', 'fixed', 'Browser transfer · 90 s / chunk 192 KiB', 'transfer'),
+          ('agent.truncate', 'agent', 'deferred', 'Tool output truncation · 24,000 B', 'output'),
+          ('scheduler.runtime', 'scheduler', 'fixed', 'Run · 0 or 1–60 min / 3 slots', 'scheduling'),
+        ])
+          {'key': key, 'group': group, 'kind': kind, 'value': value, 'reason': reason},
+      ],
+      'recent': [
+        {
+          'id': 'demo-2',
+          'code': 'TOOL_CALL_LIMIT',
+          'at': 1798700400000,
+          'actual': 257,
+          'limit': 256,
+          'unit': 'count',
+        },
+        {
+          'id': 'demo-1',
+          'code': 'RUNTIME_BUSY',
+          'at': 1798699800000,
+          'actual': null,
+          'limit': null,
+          'unit': null,
+        },
+      ],
+    },
     '/api/status': status,
     '/api/envs': envs,
     '/api/projects': projects,
@@ -975,6 +1041,23 @@ class DemoBackend implements LocalBackend {
       if (flags.contains(DemoFlag.error)) return reply({'error': 'Demo · HTTP 503'}, 503);
     }
     _Json body() => jsonDecode(request.body) as _Json;
+    if (method == 'PUT' && path == '/api/admin/resources') {
+      final current = resources[path] as _Json;
+      final input = body();
+      if (input['revision'] != current['revision']) return reply({'error': 'Conflict'}, 409);
+      final values = input['values'] as _Json;
+      final rows = (current['settings'] as List).cast<_Json>();
+      if (rows.any((row) => values[row['key']] is! int)) return reply({'error': 'Incomplete'}, 400);
+      return reply(
+        resources[path] = <String, dynamic>{
+          ...current,
+          'revision': (current['revision'] as int) + 1,
+          'settings': [
+            for (final row in rows) {...row, 'value': values[row['key']]},
+          ],
+        },
+      );
+    }
     if (method == 'PATCH' && (path == '/api/me' || path.startsWith('/api/admin/users/'))) {
       final user = path == '/api/me'
           ? _accounts.first

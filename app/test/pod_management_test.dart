@@ -237,6 +237,7 @@ Future<_Api> _show(
   bool dark = false,
   GlobalKey? boundary,
   PodSummary? item,
+  Locale locale = const Locale('en'),
 }) async {
   final session = _Session();
   if (item != null) session.api.item = item;
@@ -246,6 +247,9 @@ Future<_Api> _show(
     RepaintBoundary(
       key: boundary,
       child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        locale: locale,
+        supportedLocales: AppLocalizations.supportedLocales,
         localizationsDelegates: appDelegates,
         theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
         home: Scaffold(
@@ -356,6 +360,39 @@ void main() {
       expect(api.saved!.toJson(), expected.toJson());
     });
   }
+  for (final (lang, size, dark) in [
+    ('ko', const Size(390, 844), true),
+    ('ja', const Size(1120, 920), false),
+  ]) {
+    testWidgets('permission rules precede resource and account connections: $lang', (t) async {
+      await t.binding.setSurfaceSize(size);
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final key = GlobalKey();
+      final locale = Locale(lang);
+      final l = lookupAppLocalizations(locale);
+      final api = await _show(t, boundary: key, dark: dark, locale: locale);
+      api.accessResponse = {
+        ..._access,
+        'tools': {'notes_read': 'ask', 'notes_list': 'inherit'},
+      };
+      await t.tap(find.byWidgetPredicate((w) => w is TRMenu && w.label == l.commonOptions('Counter')));
+      await t.pumpAndSettle();
+      await _tap(t, l.capsulePermissions);
+      expect(find.text(l.capsuleAccessRuleSummary(1, 1)), findsOneWidget);
+      final bindings = find.text(l.capsuleAccessBindings);
+      final network = find.byKey(ValueKey('${l.sourceNetwork}:https://reports.example.test:8443'));
+      final vault = find.byKey(ValueKey('${l.settingsVault}:reports'));
+      expect(t.getTopLeft(network).dy, lessThan(t.getTopLeft(bindings).dy));
+      expect(t.getTopLeft(bindings).dy, lessThan(t.getTopLeft(vault).dy));
+      await _capture(t, key, 'permissions-$lang');
+      if (dark) {
+        await t.ensureVisible(find.byType(TRSwitch).last);
+        await t.pumpAndSettle();
+        await _capture(t, key, 'connections-$lang');
+      }
+      expect(api.saveAttempts, 0);
+    });
+  }
   testWidgets('permissions preselect a newly created account and postpone binding until save', (t) async {
     await t.binding.setSurfaceSize(const Size(1120, 920));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -406,18 +443,21 @@ void main() {
     expect((await api.saveCapsuleAccess('counter', snapshot)).toJson(), _access);
     expect(methods, ['GET', 'PUT']);
   });
-  for (final (decision, label) in [
-    (CapsuleDecision.allow, _l.permAllow),
-    (CapsuleDecision.deny, _l.permDeny),
+  for (final (decision, label, mobile) in [
+    (CapsuleDecision.inherit, _l.capsuleAccessInheritGlobal, true),
+    (CapsuleDecision.inherit, _l.capsuleAccessInheritGlobal, false),
+    (CapsuleDecision.allow, _l.permAllow, false),
+    (CapsuleDecision.deny, _l.permDeny, false),
   ]) {
-    testWidgets('websearch permissions: ${decision.name} browser_snapshot and bind search profile', (
+    final suffix = mobile ? '-mobile-dark' : '';
+    testWidgets('websearch permissions: ${decision.name} browser_snapshot and bind search profile$suffix', (
       t,
     ) async {
-      await t.binding.setSurfaceSize(const Size(1120, 820));
+      await t.binding.setSurfaceSize(mobile ? const Size(390, 844) : const Size(1120, 820));
       addTearDown(() => t.binding.setSurfaceSize(null));
       final key = GlobalKey();
       const item = PodSummary('websearch', 'Web search', 2, tools: ['lookup']);
-      final api = await _show(t, boundary: key, item: item);
+      final api = await _show(t, boundary: key, item: item, dark: mobile);
       // Server projection of lookup.calls and permissions.profiles, not a client-side manifest parser.
       api.accessResponse = const {
         'revision': _accessToken,
@@ -445,7 +485,7 @@ void main() {
       await _tap(t, _l.capsuleAccessUnbound);
       await _tap(t, 'Work');
       expect(api.saveAttempts, 0);
-      await _capture(t, key, 'websearch-${decision.name}');
+      await _capture(t, key, 'websearch-${decision.name}$suffix');
       await _saveEditor(t);
       expect(api.saveAttempts, 1);
       expect(api.saved!.toJson(), {

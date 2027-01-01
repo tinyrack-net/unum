@@ -14,7 +14,6 @@ import '../core_client.dart';
 import '../local_scope.dart';
 import 'capture.dart';
 import 'feature.dart';
-import 'local_server.dart';
 
 /// This app's features and its device connection to the server.
 ///
@@ -63,15 +62,7 @@ class DeviceLink extends ChangeNotifier {
   String _key(PlatformFeature f) =>
       f.tool == null ? 'device.feature.${f.id}' : 'device.grant.$_scope.${f.id}';
 
-  // Only the locally launched child qualifies. A loopback URL alone is not ownership.
-  LocalServer? _localServer;
-  bool get _hosting =>
-      _localServer?.running == true && _localServer?.url == _config?.baseUrl && _config?.local == true;
-  Iterable<PlatformFeature> get settingsFeatures => features.where((f) => f is! CaptureFeature || !_hosting);
-
-  bool enabled(PlatformFeature f) => f is CaptureFeature && _hosting
-      ? supported(f) && _config?.token != null && _localServer!.backend == BrowserBackend.disabled
-      : _enabled[f.id] ?? false;
+  bool enabled(PlatformFeature f) => _enabled[f.id] ?? false;
 
   bool supported(PlatformFeature f) => _supported[f.id] ?? false;
 
@@ -123,12 +114,7 @@ class DeviceLink extends ChangeNotifier {
   /// the user when the OS refused.
   Future<void> set(PlatformFeature f, bool on) async {
     if (f is CaptureFeature) {
-      if (_hosting ||
-          _closed ||
-          f != _capture ||
-          !supported(f) ||
-          _config?.token == null ||
-          enabled(f) == on) {
+      if (_closed || f != _capture || !supported(f) || _config?.token == null || enabled(f) == on) {
         return;
       }
       _enabled[f.id] = on;
@@ -167,20 +153,15 @@ class DeviceLink extends ChangeNotifier {
   }
 
   /// Connects (or reconnects) for a signed-in server; null disconnects.
-  void connectTo(CoreConfig? config, {LocalServer? host, String? accountId}) {
+  void connectTo(CoreConfig? config, {String? accountId}) {
     if (_closed) return;
     final scope = config?.token == null ? null : localScope(config!, accountId: accountId);
-    if (scope == _scope &&
-        config?.baseUrl == _config?.baseUrl &&
-        config?.token == _config?.token &&
-        config?.local == _config?.local &&
-        identical(_localServer, host)) {
+    if (scope == _scope && config?.baseUrl == _config?.baseUrl && config?.token == _config?.token) {
       return;
     }
     _sessionEpoch++;
     _disconnect();
     _config = config;
-    _localServer = host;
     _scope = scope;
     if (scope != null) {
       // Restore only explicit grants, before the first hello. Never consult
@@ -207,7 +188,6 @@ class DeviceLink extends ChangeNotifier {
   }
 
   void _disconnect() {
-    _localServer = null;
     _scope = null;
     _host = null;
     _running.clear();

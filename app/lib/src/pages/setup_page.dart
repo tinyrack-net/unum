@@ -21,12 +21,10 @@ class SetupPage extends StatefulWidget {
     required this.onDone,
     this.onChangeServer,
     this.setupTicket,
-    this.localCode,
     super.key,
   });
 
   final String? setupTicket;
-  final String? localCode;
   final CoreConfig config;
   final ServerStatus status;
   final ValueChanged<String> onDone;
@@ -44,13 +42,11 @@ class _SetupPageState extends State<SetupPage> with CommandLane {
   late final _mobileSupported = widget.status.setupMobileSupported;
   bool _remote = true;
   late bool _mobile = _mobileSupported;
-  late final _steps = [if (widget.localCode == null) 0, if (!_oidc) 1, 2, if (_origin != null) 3];
+  late final _steps = [0, if (!_oidc) 1, 2, if (_origin != null) 3];
   // `?setup_code=...` in the page URL pre-fills the code, so a link from the
   // operator opens setup ready to continue.
   late final _code = TextEditingController(
-    text: widget.config.backend == null
-        ? widget.localCode ?? Uri.base.queryParameters['setup_code'] ?? ''
-        : '',
+    text: widget.config.backend == null ? Uri.base.queryParameters['setup_code'] ?? '' : '',
   );
   // `?password=...` pre-fills both password fields. Local development only:
   // the live preview link carries it so a fresh deploy is one click away.

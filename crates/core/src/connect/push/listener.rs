@@ -290,7 +290,7 @@ mod tests {
     #[tokio::test]
     async fn all_enrolled_devices_survive_batching() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("push-batch.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("push-batch.db")).await?).await?;
         let store = Store::new(db);
         let server = Uuid::new_v4();
         let protector = DeliveryProtector::new(&rand::random())?;
@@ -318,7 +318,7 @@ mod tests {
     #[tokio::test]
     async fn only_live_enrolled_sessions_in_scope() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("listener.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("listener.db")).await?).await?;
         let store = Store::new(db);
         let server = Uuid::new_v4();
         let session = store.create_session("synthetic", None).await?.0.id;

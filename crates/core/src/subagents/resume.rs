@@ -135,7 +135,7 @@ mod tests {
 
     #[tokio::test]
     async fn continuation_forks_private_history_and_seals_pending_calls() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let parent = chats.create("parent", None).await?;
         let coordinator = Coordinator::default();
         let run = Run {

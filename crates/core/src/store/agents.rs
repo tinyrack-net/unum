@@ -361,7 +361,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_instructions_and_profile_revisions_are_owner_local() -> Result<()> {
-        let primary = Store::new(Db::connect("sqlite::memory:").await?);
+        let primary = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let other = primary.scoped(Uuid::new_v4());
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
             .bind(other.db.owner.to_string()).execute(&other.db.pool).await?;
@@ -379,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn role_migration_is_atomic_and_runs_once() -> Result<()> {
         for (switch, specialist) in [(None, false), (Some(true), true), (Some(false), true)] {
-            let store = Store::new(Db::connect("sqlite::memory:").await?);
+            let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
             let mut old = initial_profiles(Instructions::default());
             old.revision = 7;
             old.agents[0].allow_subagent = false;
@@ -426,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn initial_roles_respect_explicit_opt_out_before_profiles_existed() -> Result<()> {
         for enabled in [true, false] {
-            let store = Store::new(Db::connect("sqlite::memory:").await?);
+            let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
             if !enabled {
                 store
                     .put("features", &serde_json::json!({"notes":"off", "subagents":{"enabled":false}}))
@@ -447,7 +447,7 @@ mod tests {
             (r#"{"enabled":false,"content":"private","agent_edit":true}"#, true),
             (r#"{"enabled":false,"content":"private"}"#, false),
         ] {
-            let store = Store::new(Db::connect("sqlite::memory:").await?);
+            let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
             sqlx::query("INSERT INTO settings (key,value, owner_id) VALUES ('instructions',$1, $2)")
                 .bind(legacy)
                 .bind(store.db.owner.to_string())
@@ -471,7 +471,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_legacy_data_rolls_back() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let previous = serde_json::json!({"notes":"read", "subagents":{"enabled":false}});
         store.put("features", &previous).await?;
         store.put("instructions", &"not instructions").await?;
@@ -485,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn saved_overrides_and_inheritance_stay_distinct_across_reopens() -> Result<()> {
         use crate::policy::{apply_agent, decide};
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let key = "env_list";
         let mut global = store.policy().await?;
         global.rules.insert(key.into(), Decision::Deny);
@@ -517,7 +517,7 @@ mod tests {
 
     #[tokio::test]
     async fn profiles_round_trip_switch_default_and_delete() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let mut profiles = store.agent_profiles().await?;
         let original = profiles.default_id;
         let mut second = profiles.resolve(None).clone();
@@ -565,7 +565,7 @@ mod tests {
 
     #[tokio::test]
     async fn existing_profiles_keep_their_effective_instructions() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let mut old = initial_profiles(Instructions { content: "shared".into(), ..Default::default() });
         let base = old.agents[0].clone();
         old.agents.push(named(&base, "Same", "shared"));
@@ -593,7 +593,7 @@ mod tests {
 
     #[tokio::test]
     async fn older_clients_neither_erase_nor_silently_lose_instructions() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let mut value = store.agent_profiles().await?;
         value.global_instructions.as_mut().unwrap().content = "global".into();
         let saved = store.set_agent_profiles(value).await?;
@@ -617,7 +617,7 @@ mod tests {
     #[tokio::test]
     async fn edits_reach_the_global_text_or_any_named_agent() -> Result<()> {
         use crate::store::instructions_revision as revision;
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let mut value = store.agent_profiles().await?;
         value.global_instructions =
             Some(Instructions { content: "global".into(), agent_edit: true, ..Default::default() });
@@ -661,7 +661,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_writers_have_exactly_one_winner() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let other = Store::new(store.db.clone());
         let initial = store.agent_profiles().await?;
         let mut a = initial.clone();
@@ -681,7 +681,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_replacements_do_not_mutate_the_collection() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let initial = store.agent_profiles().await?;
         let invalid: &[fn(&mut AgentProfiles)] = &[
             |p| p.agents.clear(),

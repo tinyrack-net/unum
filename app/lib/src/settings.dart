@@ -11,37 +11,33 @@ import 'core_client.dart';
 /// platform keychain together with the vault work.
 class SettingsStore {
   static const _urlKey = 'core.url';
-  static const _localKey = 'core.local';
+  static const _legacyHostKey = 'core.local';
   static const _tokenKey = 'core.token';
 
   Future<CoreConfig?> load() async {
     final prefs = await SharedPreferences.getInstance();
     final url = prefs.getString(_urlKey);
-    if (url == null) return null;
-    return CoreConfig(
-      baseUrl: url,
-      token: prefs.getString(_tokenKey),
-      local: prefs.getBool(_localKey) ?? false,
-    );
+    // Never replay a former bundled server token against a new loopback process.
+    if (url == null || prefs.getBool(_legacyHostKey) == true) return null;
+    return CoreConfig(baseUrl: url, token: prefs.getString(_tokenKey));
   }
 
   Future<void> save(CoreConfig config) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_localKey, config.local);
-    await prefs.setString(_urlKey, config.baseUrl);
-    final token = config.token;
-    if (token == null) {
+    // Invalidate the old login before changing its destination.
+    if (config.token == null || prefs.getString(_urlKey) != config.baseUrl) {
       await prefs.remove(_tokenKey);
-    } else {
-      await prefs.setString(_tokenKey, token);
     }
+    await prefs.setString(_urlKey, config.baseUrl);
+    if (config.token case final token?) await prefs.setString(_tokenKey, token);
+    await prefs.remove(_legacyHostKey);
   }
 
   Future<void> clear() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_urlKey);
-    await prefs.remove(_localKey);
     await prefs.remove(_tokenKey);
+    await prefs.remove(_legacyHostKey);
   }
 }
 

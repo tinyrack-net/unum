@@ -4,11 +4,12 @@
 # ///
 """Run cargo build -p unum-core && uv run scripts/mock_oidc.py.
 
-Use OIDC_TEST_DATABASE_URL only with a fresh disposable test database.
+Set UNUM_TEST_PG_ROOT to the test-only PostgreSQL 18 usr tree.
 For local UI testing, build app/build/web, then append --preview PORT mixed|oidc.
 The preview automatically signs in one fake identity. Never expose it externally.
 """
 import sys
+from test_accounts import stores
 import base64, hashlib, json, os, re, secrets, socket, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -134,11 +135,11 @@ def urlopen_redirect(url):
 def environment(mode, signup=False):
     global signup_enabled
     signup_enabled = signup
-    env = dict(os.environ, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
+    env = dict({k: os.environ[k] for k in ('PATH','TEMP','TMP','TMPDIR','SYSTEMROOT') if k in os.environ}, CORE_LISTEN=origin.split('//')[1], CORE_PUBLIC_URL=origin, CORE_AUTH_MODE=mode,
                CORE_OIDC_CLIENT_ID='unum', CORE_OIDC_ISSUER=issuer,
                CORE_OIDC_CLIENT_SECRET_FILE=secret, CORE_SETUP_CODE='MOCK-CODE',
                CORE_WEB_DIR=str(ROOT / 'app/build/web'), CORE_DATA_DIR=tmp,
-               DATABASE_URL=os.getenv('OIDC_TEST_DATABASE_URL', ''))
+               **database_settings)
     env.pop("CORE_OIDC_AUTO_SIGNUP", None)
     if signup:
         env["CORE_OIDC_AUTO_SIGNUP"] = "true"
@@ -169,7 +170,7 @@ if __name__ == '__main__':
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         origin = 'http://127.0.0.1:'+str(sock.getsockname()[1])
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
         secret = tmp+'/secret'
         Path(secret).write_text('mock', encoding='utf-8')
         setup = dict(email='admin@localhost.invalid', setup_code='MOCK-CODE', password='', device_name='mock')
@@ -184,60 +185,59 @@ if __name__ == '__main__':
             finally:
                 proc.terminate(); proc.wait()
             sys.exit()
-        if not os.getenv('OIDC_TEST_DATABASE_URL'):
-            original = tmp
-            with tempfile.TemporaryDirectory() as tmp:
-                proc = run('password')
-                try:
-                    local = call('setup', connected(dict(setup, password='mock-password')))['token']
-                    proc.terminate(); proc.wait()
-                    proc = run('mixed')
-                    call('sessions', token=local)
-                    call('auth/login', dict(email='admin@localhost.invalid', password='mock-password', device_name='test'))
-                    overrides = owner_claims
-                    login()  # Enabling OIDC on an existing server cannot take over a password account.
-                    overrides = {}
-                finally:
-                    proc.terminate(); proc.wait()
-            with tempfile.TemporaryDirectory() as tmp:
+        original = tmp, database_settings
+        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+            proc = run('password')
+            try:
+                local = call('setup', connected(dict(setup, password='mock-password')))['token']
+                proc.terminate(); proc.wait()
                 proc = run('mixed')
-                try:
-                    call('setup', dict(setup, password='mock-password'), 403)
-                    overrides = owner_claims
-                    ticket = login(bound=True)['setup_ticket']
-                    admin = call('setup', connected(dict(setup, password='mock-password', setup_ticket=ticket)))['token']
-                    assert call('me', token=admin)['role'] == 'admin'
-                    call('auth/login', dict(email='owner@example.test', password='mock-password', device_name='test'), 401)
-                    proc.terminate(); proc.wait()
-                    proc = run('mixed')
-                    assert call('me', token=login(bound=True)['token'])['email'] == 'owner@example.test'
-                finally:
-                    proc.terminate(); proc.wait()
-            # Only a stopped-server operator may restore an unbound legacy
-            # administrator. An account with a local password can have both methods.
-            with tempfile.TemporaryDirectory() as tmp:
-                proc = run('password')
-                try:
-                    old = call('setup', connected(dict(setup, password='mock-password')))['token']
-                    original_id = call('me', token=old)['id']
-                finally:
-                    proc.terminate(); proc.wait()
-                def restore(subject):
-                    return subprocess.run([SERVER, '--restore-legacy-oidc-admin'],
-                        env=environment('mixed'), input=subject+'\n', encoding='utf-8', capture_output=True, timeout=10).returncode
-                assert restore(owner_claims['sub']) == 0
-                assert restore('replacement') != 0
-                proc=run('mixed')
-                try:
-                    call('me',token=old,expected=401)
-                    overrides=owner_claims
-                    restored=call('me',token=login(bound=True)['token'])
-                    assert restored['id']==original_id and restored['has_password'] and restored['has_oidc']
-                    fresh=call('auth/login',dict(email=setup['email'],password='mock-password',device_name='test'))
-                    assert call('me',token=fresh['token'])==restored
-                finally:
-                    proc.terminate(); proc.wait()
-            tmp = original
+                call('sessions', token=local)
+                call('auth/login', dict(email='admin@localhost.invalid', password='mock-password', device_name='test'))
+                overrides = owner_claims
+                login()  # Enabling OIDC on an existing server cannot take over a password account.
+                overrides = {}
+            finally:
+                proc.terminate(); proc.wait()
+        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+            proc = run('mixed')
+            try:
+                call('setup', dict(setup, password='mock-password'), 403)
+                overrides = owner_claims
+                ticket = login(bound=True)['setup_ticket']
+                admin = call('setup', connected(dict(setup, password='mock-password', setup_ticket=ticket)))['token']
+                assert call('me', token=admin)['role'] == 'admin'
+                call('auth/login', dict(email='owner@example.test', password='mock-password', device_name='test'), 401)
+                proc.terminate(); proc.wait()
+                proc = run('mixed')
+                assert call('me', token=login(bound=True)['token'])['email'] == 'owner@example.test'
+            finally:
+                proc.terminate(); proc.wait()
+        # Only a stopped-server operator may restore an unbound legacy
+        # administrator. An account with a local password can have both methods.
+        with tempfile.TemporaryDirectory() as tmp, stores() as (_, database_settings):
+            proc = run('password')
+            try:
+                old = call('setup', connected(dict(setup, password='mock-password')))['token']
+                original_id = call('me', token=old)['id']
+            finally:
+                proc.terminate(); proc.wait()
+            def restore(subject):
+                return subprocess.run([SERVER, '--restore-legacy-oidc-admin'],
+                    env=environment('mixed'), input=subject+'\n', encoding='utf-8', capture_output=True, timeout=10).returncode
+            assert restore(owner_claims['sub']) == 0
+            assert restore('replacement') != 0
+            proc=run('mixed')
+            try:
+                call('me',token=old,expected=401)
+                overrides=owner_claims
+                restored=call('me',token=login(bound=True)['token'])
+                assert restored['id']==original_id and restored['has_password'] and restored['has_oidc']
+                fresh=call('auth/login',dict(email=setup['email'],password='mock-password',device_name='test'))
+                assert call('me',token=fresh['token'])==restored
+            finally:
+                proc.terminate(); proc.wait()
+        tmp, database_settings = original
         proc = run('oidc', signup=True)
         try:
             member_claims = dict(sub='second', email='Member@Example.Test', email_verified=True,

@@ -9,13 +9,12 @@ use std::{
     sync::Arc,
 };
 
-pub(crate) async fn startup_with_storage(
+pub(crate) async fn startup(
     pool: &AnyPool,
     get: impl Fn(&str) -> Option<OsString>,
     vault: &Path,
-    local_dir: Option<&Path>,
 ) -> Option<Arc<ServerIdentity>> {
-    match configure_with_storage(pool, get, vault, local_dir).await {
+    match configure(pool, get, vault).await {
         Ok(identity) => identity.map(Arc::new),
         Err(_) => {
             // Errors can carry file paths or database diagnostics. Never log the chain.
@@ -36,10 +35,9 @@ pub(crate) async fn startup_with_vault(
     ensure!(valid_origin(origin) && (remote || mobile), "invalid Connect consent");
     ensure!(!mobile || super::controller::push_supported(), "unsupported Connect Push");
     let mut tx = pool.begin().await?;
-    let allow_create = identity::allow_key_creation(&mut tx).await?;
     sqlx::query(
         "SELECT slot FROM connect_settings WHERE slot=1 AND enabled=1 AND origin=$1
-        AND policy=$2 AND remote_access_enabled=$3 AND mobile_notifications_enabled=$4",
+        AND policy=$2 AND remote_access_enabled=$3 AND mobile_notifications_enabled=$4 FOR UPDATE",
     )
     .bind(origin)
     .bind(POLICY)
@@ -47,6 +45,7 @@ pub(crate) async fn startup_with_vault(
     .bind(i64::from(mobile))
     .fetch_one(&mut *tx)
     .await?;
+    let allow_create = identity::allow_key_creation(&mut tx).await?;
     let (protector, delivery) = vault
         .with_connect_keys(allow_create, |identity_key, delivery_key| {
             Ok((identity::IdentityProtector::new(identity_key)?, DeliveryProtector::new(delivery_key)?))
@@ -75,35 +74,15 @@ fn flag(value: Option<OsString>) -> Result<bool> {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn startup(
-    pool: &AnyPool,
-    get: impl Fn(&str) -> Option<OsString>,
-    vault: &Path,
-) -> Option<Arc<ServerIdentity>> {
-    startup_with_storage(pool, get, vault, None).await
-}
-
-#[cfg(test)]
 async fn configure(
     pool: &AnyPool,
     get: impl Fn(&str) -> Option<OsString>,
     vault: &Path,
 ) -> Result<Option<ServerIdentity>> {
-    configure_with_storage(pool, get, vault, None).await
-}
-
-async fn configure_with_storage(
-    pool: &AnyPool,
-    get: impl Fn(&str) -> Option<OsString>,
-    vault: &Path,
-    local_dir: Option<&Path>,
-) -> Result<Option<ServerIdentity>> {
     if !flag(get("CORE_CONNECT_ENABLED"))? {
         return Ok(None);
     }
-    let local = flag(get("CORE_CONNECT_LOCAL_KEYS"))?;
-    ensure!(!local || get("CORE_FILES_S3_BUCKET").is_none(), "external storage requires supplied keys");
+    ensure!(!flag(get("CORE_CONNECT_LOCAL_KEYS"))?, "Connect requires supplied keys");
     let automatic = flag(get("CORE_CONNECT_AUTO_IDENTITY"))?;
     let register = flag(get("CORE_CONNECT_REGISTER"))?;
     let push_only = flag(get("CORE_CONNECT_PUSH_ONLY"))?;
@@ -115,7 +94,7 @@ async fn configure_with_storage(
     );
     let key = get("CORE_CONNECT_IDENTITY_KEY_FILE").map(PathBuf::from);
     if !automatic {
-        ensure!(!local && !register && key.is_none(), "automatic key configured without opt-in");
+        ensure!(!register && key.is_none(), "automatic key configured without opt-in");
         identity::check_manual(pool).await?;
         let mut manual =
             ServerIdentity::load(get, vault)?.ok_or_else(|| anyhow!("missing manual identity"))?;
@@ -151,26 +130,18 @@ async fn configure_with_storage(
     ensure!(!push_only || direct_url.is_none(), "push-only is not a pairing endpoint");
     ensure!(direct_url.is_some() || relay_url.is_some(), "automatic identity requires a route");
     let push = get("CORE_CONNECT_PUSH_KEY_FILE").map(PathBuf::from);
-    let (protector, protection) = if local {
-        ensure!(key.is_none() && push.is_none(), "local key mode excludes supplied keys");
-        let dir = local_dir.ok_or_else(|| anyhow!("local keys require default local storage"))?;
-        let (identity, delivery) = super::local_keys::load(pool, dir, vault).await?;
-        (identity, register.then(|| Arc::new(delivery)))
+    let path = key.ok_or_else(|| anyhow!("missing dedicated identity key"))?;
+    let protector = protection::identity_key(&path, vault, push.as_deref(), management.as_deref())?;
+    let protection = if register {
+        push.as_deref().and_then(|file| match protection::automatic_push(file, vault, &path) {
+            Ok(key) => Some(Arc::new(key)),
+            Err(_) => {
+                tracing::warn!("Connect Push disabled: invalid independent protection key");
+                None
+            }
+        })
     } else {
-        let path = key.ok_or_else(|| anyhow!("missing dedicated identity key"))?;
-        let protector = protection::identity_key(&path, vault, push.as_deref(), management.as_deref())?;
-        let protection = if register {
-            push.as_deref().and_then(|file| match protection::automatic_push(file, vault, &path) {
-                Ok(key) => Some(Arc::new(key)),
-                Err(_) => {
-                    tracing::warn!("Connect Push disabled: invalid independent protection key");
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        (protector, protection)
+        None
     };
     ensure!(!push_only || protection.is_some(), "dedicated push protection required");
     let prepared = identity::prepare(pool, Some(&protector), false)
@@ -257,9 +228,9 @@ mod tests {
     async fn external_keys_require_consent_and_survive_a_new_filesystem() -> Result<()> {
         const ORIGIN: &str = "https://central.invalid";
         let dir = tempfile::tempdir()?;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let pool = &db.pool;
-        let vault_url = unum_proto::sqlite::url(&dir.path().join("vault.db"));
+        let vault_url = unum_test_db::fresh().await?;
         let key = dir.path().join("mounted");
         fs::write(&key, [7; 32])?;
         let unused = dir.path().join("unused");
@@ -280,7 +251,7 @@ mod tests {
         assert!(first.protection.is_some() && !first.mobile_enabled());
         assert!(vault.list().await?.is_empty());
         drop(vault);
-        let (missing, _) = open("sqlite::memory:".into()).await?;
+        let (missing, _) = open(unum_test_db::fresh().await?).await?;
         assert!(startup_with_vault(pool, &missing, ORIGIN, true, false).await.is_err());
         assert!(missing.with_connect_keys(false, |_, _| Ok(())).await.is_err());
         let other = dir.path().join("fresh");
@@ -293,53 +264,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_key_opt_in_is_explicit_and_storage_bound() -> Result<()> {
+    async fn supplied_keys_do_not_imply_registration_or_mobile_consent() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let vault = dir.path().join("unused");
-        let db = Db::connect("sqlite::memory:").await?;
-        let mut settings: Settings = HashMap::from([
-            ("CORE_CONNECT_ENABLED", "true".into()),
-            (AUTO, "true".into()),
-            (DIRECT, "https://direct.invalid".into()),
-            ("CORE_CONNECT_LOCAL_KEYS", "true".into()),
-        ]);
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
+        let mut settings = automatic(dir.path())?;
+        let mut push = tempfile::NamedTempFile::new_in(dir.path())?;
+        push.write_all(&[23; 32])?;
+        settings.insert(PUSH, push.path().into());
+        settings.insert("CORE_CONNECT_LOCAL_KEYS", "true".into());
         assert!(boot(&db, &settings, &vault).await.is_none());
-        for setting in [PUSH, KEY, MANAGEMENT] {
-            settings.insert(setting, "invalid".into());
-            assert!(
-                startup_with_storage(&db.pool, |k| settings.get(k).cloned(), &vault, Some(dir.path()))
-                    .await
-                    .is_none()
-            );
-            settings.remove(setting);
-        }
-        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
-        let first = configure_with_storage(&db.pool, |k| settings.get(k).cloned(), &vault, Some(dir.path()))
-            .await?
-            .unwrap();
+        settings.remove("CORE_CONNECT_LOCAL_KEYS");
+        let first = configure(&db.pool, |k| settings.get(k).cloned(), &vault).await?.unwrap();
         assert!(first.registration.is_none() && first.delivery_protector().is_none());
         settings.insert("CORE_CONNECT_REGISTER", "true".into());
         settings.insert("CORE_CONNECT_RELAY_URL", "https://central.invalid".into());
-        let next = configure_with_storage(&db.pool, |k| settings.get(k).cloned(), &vault, Some(dir.path()))
-            .await?
-            .unwrap();
+        let next = configure(&db.pool, |k| settings.get(k).cloned(), &vault).await?.unwrap();
         assert_eq!(first.server_id, next.server_id);
         assert_eq!(first.fingerprint, next.fingerprint);
         assert!(next.registration.is_some() && next.protection.is_some());
         assert!(next.active_relay().is_none());
         assert!(!next.mobile_enabled());
         settings.insert("CORE_CONNECT_MOBILE_NOTIFICATIONS", "true".into());
-        let opted_in =
-            configure_with_storage(&db.pool, |k| settings.get(k).cloned(), &vault, Some(dir.path()))
-                .await?
-                .unwrap();
+        let opted_in = configure(&db.pool, |k| settings.get(k).cloned(), &vault).await?.unwrap();
         assert!(opted_in.mobile_enabled() && !opted_in.push_only());
         Ok(())
     }
 
     #[tokio::test]
     async fn disabled_never_touches_configuration_or_pool() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         db.pool.close().await;
         for value in [None, Some(OsString::from("false"))] {
             let result = configure(
@@ -361,7 +315,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let settings = automatic(dir.path())?;
         let vault = dir.path().join("unused");
-        let url = unum_proto::sqlite::url(&dir.path().join("test.db"));
+        let url = unum_test_db::for_path(&dir.path().join("test.db")).await?;
         let db = Db::connect(&url).await?;
         let first = boot(&db, &settings, &vault).await.unwrap();
         assert!(first.relay.is_none() && first.relay_url.is_none() && first.protection.is_none());
@@ -396,11 +350,15 @@ mod tests {
         assert!(boot(&db, &settings, &vault).await.is_none());
         fs::write(&settings[KEY], [17; 32])?;
         assert_eq!(boot(&db, &settings, &vault).await.unwrap().server_id, first.server_id);
-        sqlx::query("UPDATE connect_identity SET sealed=zeroblob(60)").execute(&db.pool).await?;
-        assert!(boot(&db, &settings, &vault).await.is_none());
-        sqlx::query("SELECT 1 FROM connect_identity WHERE state='ready' AND sealed=zeroblob(60)")
-            .fetch_one(&db.pool)
+        sqlx::query("UPDATE connect_identity SET sealed=decode(repeat('00',60),'hex')")
+            .execute(&db.pool)
             .await?;
+        assert!(boot(&db, &settings, &vault).await.is_none());
+        sqlx::query(
+            "SELECT 1 FROM connect_identity WHERE state='ready' AND sealed=decode(repeat('00',60),'hex')",
+        )
+        .fetch_one(&db.pool)
+        .await?;
         db.pool.close().await;
         Ok(())
     }
@@ -410,7 +368,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let settings = manual(dir.path())?;
         let vault = dir.path().join("unused");
-        let url = unum_proto::sqlite::url(&dir.path().join("test.db"));
+        let url = unum_test_db::for_path(&dir.path().join("test.db")).await?;
         let db = Db::connect(&url).await?;
         let first = boot(&db, &settings, &vault).await.unwrap();
         db.pool.close().await;
@@ -426,7 +384,7 @@ mod tests {
     async fn manual_and_auto_cannot_both_win_first_boot() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let vault = dir.path().join("unused");
-        let url = unum_proto::sqlite::url(&dir.path().join("race.db"));
+        let url = unum_test_db::for_path(&dir.path().join("race.db")).await?;
         let a = Db::connect(&url).await?;
         let b = Db::connect(&url).await?;
         let auto = automatic(dir.path())?;
@@ -447,7 +405,7 @@ mod tests {
     #[tokio::test]
     async fn registration_is_separate_explicit_and_direct_is_immediate() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let vault = dir.path().join("unused");
         let mut manual = manual(dir.path())?;
         manual.insert("CORE_CONNECT_REGISTER", "true".into());
@@ -486,7 +444,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let settings = automatic(dir.path())?;
         let vault = dir.path().join("unused");
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         for (name, value) in [
             (AUTO, "false"),
             (AUTO, "invalid"),

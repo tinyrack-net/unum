@@ -63,7 +63,12 @@ class VisualCI(unittest.TestCase):
         return nullcontext(Mock(server_port=12345))
 
     def write_results(self, args, specs, out, cache, start):
-        self.assertEqual(len(specs), 4 * len(gate.SCENES))
+        self.assertEqual(set(args.device), {'desktop', 'tablet', 'mobile'})
+        self.assertEqual(set(args.theme), {'light', 'dark'})
+        self.assertEqual(len(specs), 6 * len(gate.SCENES))
+        for spec in specs:
+            device = Path(spec['file']).stem.rsplit('-', 2)[1]
+            self.assertEqual(spec['touch'], device in ('mobile', 'tablet'))
         self.assertEqual(args.clock_ms, int(gate.CLOCK))
         self.assertEqual(args.check_pixels, len(self.served) == 2)
         if args.check_pixels:

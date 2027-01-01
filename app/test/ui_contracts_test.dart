@@ -27,6 +27,7 @@ const patterns = <SettingsCategory, Type>{
   SettingsCategory.files: Preferences,
   SettingsCategory.general: Preferences,
   SettingsCategory.users: Collection,
+  SettingsCategory.resources: Editing,
   SettingsCategory.archive: Preferences,
   SettingsCategory.policy: Preferences,
   SettingsCategory.vault: Collection,

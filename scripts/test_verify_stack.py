@@ -111,7 +111,7 @@ class StackTests(unittest.TestCase):
     def test_only_selected_fixtures_and_helpers(self):
         llm, mcp, site = 'mock_llm', 'mcp_test_server', 'browser_test_site'
         for name, scripts, helper in [
-            ('vault', [], None), ('queue', [llm], None), ('android', [llm], None),
+            ('vault', [], 'module'), ('queue', [llm], None), ('android', [llm], None),
             ('ui-motion', [], None), ('ui-mcp', [llm, mcp], None),
             ('ui-browser', [llm, site], None), ('browser', [site], 'module'),
             ('ui-tour', [llm], 'envd'), ('e2e', [llm, mcp, site], 'envd'),

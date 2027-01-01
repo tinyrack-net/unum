@@ -15,7 +15,7 @@ fn generic_runtime_rejects_capsule_operations() {
 
 #[test]
 fn capsule_socket_protocol() {
-    let req = json!({"live":true,"pod_db":"","code":r#"
+    let req = json!({"live":true,"capsule":true,"code":r#"
         return (await import('./main.js')).default({net:capsuleNet,vault:capsuleVault});
     "#,"modules":{"main.js":r#"
         export default async ({net,vault}) => {
@@ -67,7 +67,7 @@ fn capsule_socket_protocol() {
 
 #[test]
 fn capsule_permissions_are_synchronous_and_lexical() {
-    let req = json!({"live":true,"pod_db":"","code":r#"
+    let req = json!({"live":true,"capsule":true,"code":r#"
         return (await import('./main.js')).default({permissions:capsulePermissions});
     "#,"modules":{"main.js":r#"
         export default ({permissions:p}) => [

@@ -3,6 +3,22 @@ import 'ledger_request.dart';
 
 /// One pending request per scenario, so every card can be captured alone.
 const demoRequests = <String, AgentRequest>{
+  'agent-read': ApprovalRequest(
+    tool: 'env_list',
+    subject: ApprovalSubject('demo', agentName: 'Planner'),
+    rememberChat: true,
+    rememberTool: true,
+    summary: '',
+    arguments: {},
+  ),
+  'capsule-origin': ApprovalRequest(
+    tool: 'fetch',
+    subject: ApprovalSubject('weather'),
+    rememberChat: true,
+    rememberTool: true,
+    summary: '',
+    arguments: {'capsule': 'weather', 'origin': 'https://weather.example', 'operation': 'GET'},
+  ),
   'choice': QuestionsRequest([
     Question(
       question: 'Which subscription emails should the weekly report include?',

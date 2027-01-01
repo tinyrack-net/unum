@@ -126,13 +126,18 @@ impl Vault {
         database_url: Option<String>,
         key_file: Option<PathBuf>,
     ) -> Result<(Self, BrowserVault)> {
+        #[cfg(any(test, feature = "test-postgres"))]
+        let database_url = match database_url.filter(|u| !u.trim().is_empty()) {
+            Some(url) => Some(url),
+            None => Some(unum_test_db::for_path(&data_dir.join("vault")).await?),
+        };
+        let url = database_url
+            .filter(|v| v.starts_with("postgres://") || v.starts_with("postgresql://"))
+            .ok_or_else(|| anyhow::anyhow!("Vault requires PostgreSQL"))?;
         let sealer = match &key_file {
             Some(path) => Sealer::from_key_file(path, false)?,
             None => Sealer::from_key_file(&data_dir.join("master.key"), true)?,
         };
-        let url = database_url
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| unum_proto::sqlite::url(&data_dir.join("vault.db")));
         let store = Store::connect(&url, sealer).await?;
         let app = Arc::new(App {
             store,

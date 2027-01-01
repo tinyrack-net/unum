@@ -42,7 +42,7 @@ class BrowserCompose(unittest.TestCase):
             if name != "core":
                 self.assertFalse(service.get("ports"), name)
             if name not in ("core", "browser"):
-                self.assertNotIn("cdp", service["networks"])
+                self.assertNotIn("cdp", service.get("networks", {}))
         self.assertEqual([p["target"] for p in services["core"]["ports"]], [7000])
         return services
 
@@ -66,7 +66,7 @@ class BrowserCompose(unittest.TestCase):
 
     def test_default_is_private_and_does_not_gate_core(self):
         services = self.services()
-        self.assertEqual(set(services), {"core", "browser"})
+        self.assertEqual(set(services), {"core", "browser", "postgres"})
         core, browser = services["core"], services["browser"]
         self.assertNotIn("browser", core.get("depends_on", {}))
         self.assertEqual(core["environment"]["BROWSER_BACKEND"], "cdp")
@@ -89,6 +89,28 @@ class BrowserCompose(unittest.TestCase):
             "886ae167646b7e5db381ecf7c31e6de720a8e8da15cf3202fe1f67f424af2b75",
         )
 
+    def test_private_postgres_and_separate_logins(self):
+        services = self.services()
+        core, pg = services['core'], services['postgres']
+        self.assertEqual(pg['image'], 'postgres:18.7')
+        self.assertEqual(pg['network_mode'], 'none')
+        self.assertIn('listen_addresses=', pg['command'])
+        self.assertEqual(core['depends_on']['postgres']['condition'], 'service_healthy')
+        env = core['environment']
+        socket = '/var/run/postgresql'
+        self.assertNotIn('CAPSULE_DB_KEY_FILE', env)
+        for key, role in [('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'),
+                          ('VAULT_DATABASE_URL', 'vault')]:
+            self.assertEqual(env[key], f'postgres://{role}@localhost/{role}?host={socket}&sslmode=disable')
+        self.assertNotIn('POSTGRES_PASSWORD', env)
+        mounts = {v['target']: v for v in core['volumes']}
+        self.assertEqual(set(mounts), {'/data', socket})
+        self.assertTrue(mounts[socket]['read_only'])
+        pg_mounts = {v['target']: v for v in pg['volumes']}
+        self.assertEqual(pg_mounts[socket]['source'], mounts[socket]['source'])
+        self.assertIn('/var/lib/postgresql', pg_mounts)
+        self.assertTrue(pg_mounts['/etc/unum-broker.sql']['read_only'])
+
     def test_disabled_clears_stale_url(self):
         services = self.services(DISABLED, profiles=True, BROWSER_CDP_URL="http://old:9222")
         self.assertEqual(set(services), {"core", "postgres"})
@@ -101,14 +123,30 @@ class BrowserCompose(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("BROWSER_CDP_URL", result.stderr)
 
+    def test_s3_keeps_private_postgres_and_vault_volume(self):
+        services = self.services('compose.s3.yaml', DISABLED, CORE_FILES_S3_BUCKET='fixture',
+                                 AWS_REGION='us-east-1', AWS_ENDPOINT='https://s3.example.org')
+        self.assertEqual(set(services), {'core', 'postgres'})
+        core = services['core']
+        env = core['environment']
+        self.assertEqual(env['CORE_FILES_S3_BUCKET'], 'fixture')
+        self.assertEqual(env['AWS_REGION'], 'us-east-1')
+        self.assertEqual(env['AWS_ENDPOINT'], 'https://s3.example.org')
+        self.assertNotIn('CAPSULE_DB_KEY_FILE', env)
+        self.assertIn('host=/var/run/postgresql', env['DATABASE_URL'])
+        self.assertEqual(core['depends_on']['postgres']['condition'], 'service_healthy')
+        self.assertEqual({v['target'] for v in core['volumes']}, {'/data', '/var/run/postgresql'})
+
     def test_external_with_external_storage(self):
         url = "http://chromium.internal:9333"
+        tls = '?sslmode=verify-full&sslrootcert=/run/secrets/pg_root_ca'
+        urls = {key: f'postgres://{role}@db/{role}{tls}' for key, role in (
+            ('DATABASE_URL', 'core'), ('HUB_DATABASE_URL', 'hub'), ('VAULT_DATABASE_URL', 'vault'))}
         services = self.services(
-            "compose.external.yaml", EXTERNAL,
+            "compose.external.yaml", EXTERNAL, **urls,
             BROWSER_CDP_URL=url,
-            DATABASE_URL="postgres://db/core",
-            HUB_DATABASE_URL="postgres://db/hub",
-            VAULT_DATABASE_URL="postgres://db/vault",
+            PG_SSLROOTCERT_PATH="/fixture/ca.pem",
+            CAPSULE_DB_KEY_PATH="/fixture/capsule.key",
             VAULT_KEY_PATH="/fixture/key",
             CORE_FILES_S3_BUCKET="fixture",
             AWS_REGION="us-east-1",
@@ -117,13 +155,23 @@ class BrowserCompose(unittest.TestCase):
         env = services["core"]["environment"]
         self.assertEqual(env["BROWSER_BACKEND"], "cdp")
         self.assertEqual(env["BROWSER_CDP_URL"], url)
+        self.assertEqual(env['CORE_FILES_S3_BUCKET'], 'fixture')
+        self.assertFalse(services['core'].get('depends_on'))
+        self.assertFalse(services['core'].get('volumes'))
+        for key, value in urls.items():
+            self.assertEqual(env[key], value)
+        self.assertEqual(env['CAPSULE_DB_KEY_FILE'], '/run/secrets/capsule_db_key')
+        self.assertEqual(env['VAULT_KEY_FILE'], '/run/secrets/vault_key')
+        self.assertEqual({v['source'] for v in services['core']['secrets']},
+                         {'vault_key', 'capsule_db_key', 'pg_root_ca'})
 
     def test_integration_without_cdp_has_no_browser_dependency(self):
         services = self.services('compose.test.yaml', 'compose.no-cdp-test.yaml', DISABLED,
                                  NET='10.241.3', BROWSER_CDP_URL='http://old:9222')
-        self.assertEqual(set(services), {'core'})
+        self.assertEqual(set(services), {'core', 'postgres'})
         core = services['core']
-        self.assertFalse(core.get('depends_on'))
+        self.assertEqual(set(core['depends_on']), {'postgres'})
+        self.assertEqual(core['depends_on']['postgres']['condition'], 'service_healthy')
         self.assertEqual(core['environment']['BROWSER_BACKEND'], 'disabled')
         self.assertEqual(core['environment']['BROWSER_CDP_URL'], '')
         self.assertIn('host.docker.internal', str(core['extra_hosts']))

@@ -109,6 +109,7 @@ class Policy(unittest.TestCase):
                 run_plan([], '--iterate', flag)
 
     def test_script_scope_and_resources(self):
+        self.assertIn('external', verify.select(['scripts/wal_probe.py']))
         self.assertEqual(verify.select(['scripts/integration_clean.py']), ['scripts'])
         for name in ('browser', 'vault'):
             self.assertIn(name, verify.select([f'scripts/{name}_check.py']))

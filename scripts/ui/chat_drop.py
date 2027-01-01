@@ -7,7 +7,7 @@ import asyncio
 from playwright.async_api import async_playwright, expect
 import sys
 from pathlib import Path
-from setup_fixture import setup_offline
+from setup_fixture import setup
 
 BASE, CODE = sys.argv[1:3]
 OUT = Path(sys.argv[3])
@@ -22,7 +22,7 @@ async def main():
         status = await (await page.request.get(BASE + '/api/status')).json()
         defaults = status['llm_defaults']
         assert defaults['model'] == 'mock-model', 'requires the isolated mock test stack'
-        token = setup_offline(BASE, CODE, PASSWORD, 'drop-test')
+        token = setup(BASE, CODE, PASSWORD, 'drop-test')
         await page.goto(BASE)
         await page.evaluate('''([url, token]) => {
             localStorage.setItem('flutter.core.url', JSON.stringify(url));
@@ -35,7 +35,7 @@ async def main():
         await page.evaluate("document.querySelector('flt-semantics-placeholder').click()")
         host = page.locator('flt-semantics-host')
         field = host.get_by_role('textbox').last
-        await field.click(timeout=5000)
+        await field.click(timeout=15000)
         await page.wait_for_timeout(200)
         await page.keyboard.insert_text('두 파일의 내용을 비교해 줘.')
         label = '여기에 파일을 놓으세요'

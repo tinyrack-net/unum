@@ -1,7 +1,10 @@
-# Overlay for external PostgreSQL, S3 and an existing raw 32-byte vault key.
+# Overlay for external PostgreSQL, S3 and two independent raw 32-byte keys.
 # docker compose -f deploy/compose.yaml -f deploy/compose.external.yaml up -d
 services:
+  postgres: !reset null
   core:
+    depends_on:
+      postgres: !reset null
     env_file: !reset []
     read_only: true
     volumes: !reset []
@@ -20,8 +23,13 @@ services:
       HUB_DATABASE_URL: ${HUB_DATABASE_URL:?set hub PostgreSQL URL}
       VAULT_DATABASE_URL: ${VAULT_DATABASE_URL:?set vault PostgreSQL URL}
       VAULT_KEY_FILE: /run/secrets/vault_key
-    secrets: [vault_key]
+      CAPSULE_DB_KEY_FILE: /run/secrets/capsule_db_key
+    secrets: [vault_key, capsule_db_key, pg_root_ca]
 
 secrets:
   vault_key:
     file: ${VAULT_KEY_PATH:?set path to existing vault key}
+  capsule_db_key:
+    file: ${CAPSULE_DB_KEY_PATH:?set path to independent raw 32-byte capsule DB key}
+  pg_root_ca:
+    file: ${PG_SSLROOTCERT_PATH:?set path to PostgreSQL CA bundle}

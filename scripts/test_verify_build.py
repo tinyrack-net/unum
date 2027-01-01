@@ -20,7 +20,6 @@ class IntegrationBuild(unittest.TestCase):
                               '-f', 'deploy/compose.module-test.yaml', 'build', '--build-arg', 'WEB_STAGE=no-web',
                               'core', 'browser', 'test-envd', 'test-module'],
                         {'ENV_FILE': 'empty file'})],
-            'module-check': [('.', ['cargo', 'build', '-p', 'unum-core', '--example', 'module_check'], {})],
             'envd': [('.', ['cargo', 'build', '-p', 'envd'], {})],
         })
 
@@ -36,7 +35,7 @@ class IntegrationBuild(unittest.TestCase):
 
     def test_build_targets_are_explicit_and_union_only_requested_services(self):
         for names, targets in [
-            (['queue', 'vault', 'external', 'desktop-windows'], ['core']),
+            (['queue', 'vault', 'external', 'desktop-windows'], ['core', 'test-module']),
             (['ui-projects', 'ui-mcp'], ['core', 'test-envd']),
             (['ui-browser', 'ui-browser'], ['core', 'browser']),
             (['browser'], ['core', 'browser', 'test-module']),
@@ -57,14 +56,14 @@ class IntegrationBuild(unittest.TestCase):
                 steps = jobs['flutter' if full else 'desktop-build']
                 commands = [cmd for _, cmd, _ in steps]
                 all_commands = [cmd for job in jobs.values() for _, cmd, _ in job]
-                for cmd in (['cargo', 'build', '-p', 'unum-core'],
-                            ['cargo', 'build', '--release', '-p', 'envd'],
+                self.assertNotIn(['cargo', 'build', '-p', 'unum-core'], all_commands)
+                for cmd in (['cargo', 'build', '--release', '-p', 'envd'],
                             ['flutter', 'build', 'linux', '--debug', '-t', 'integration_test/desktop_test.dart']):
                     self.assertEqual(all_commands.count(cmd), 1)
                     self.assertIn(cmd, commands)
                 self.assertEqual(steps[-1][0], 'app')
                 self.assertEqual(commands[-1][:2], ['flutter', 'build'])
-                self.assertEqual(steps[-1][2]['UNUM_SERVER'], str(Path('target/debug/unum-server').resolve()))
+                self.assertEqual(steps[-1][2], {'UNUM_ENVD': str(Path('target/release/envd').resolve())})
                 self.assertEqual(all_commands.count(['flutter', 'test']), int(full))
                 if full:
                     self.assertIn(['flutter', 'test'], commands[:-1])
@@ -85,11 +84,8 @@ class IntegrationBuild(unittest.TestCase):
                                  ['fmt', 'clippy', 'test', 'build', 'build', 'build'])
                 flutter = 'flutter.bat' if windows else 'flutter'
                 self.assertEqual([cmd[:2] for _, cmd, _ in jobs['flutter']], [
-                    ['cargo', 'build'], [flutter, 'pub'], [flutter, 'gen-l10n'],
+                    [flutter, 'pub'], [flutter, 'gen-l10n'],
                     ['dart.bat' if windows else 'dart', 'format'], [flutter, 'analyze'],
                     [sys.executable, 'scripts/ui_check.py'], [flutter, 'test'],
                 ])
-                exe = 'unum-server.exe' if windows else 'unum-server'
-                self.assertEqual(jobs['flutter'][-1][2], {
-                    'UNUM_TEST_SERVER': str(Path('isolated target').resolve() / 'debug' / exe),
-                })
+                self.assertEqual(jobs['flutter'][-1][2], {})

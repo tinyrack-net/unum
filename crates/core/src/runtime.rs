@@ -6,7 +6,9 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures::{TryStreamExt, future::BoxFuture};
+#[cfg(test)]
+use futures::TryStreamExt;
+use futures::future::BoxFuture;
 use object_store::{ObjectStore, aws::AmazonS3Builder, local::LocalFileSystem, path::Path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,13 +19,20 @@ use unum_proto::{
 };
 
 pub(crate) mod access;
+pub(crate) mod catalog;
+mod control;
+pub(crate) use control::{Control, in_execution};
 mod database;
 mod exchange;
 mod net;
+mod outgoing;
+pub(crate) mod pg_store;
 pub(crate) mod pods;
 mod project;
 pub(crate) mod refresh;
+mod streams;
 mod transport;
+pub(crate) use transport::UnknownWrite;
 mod worker;
 pub(crate) use exchange::Budget;
 use exchange::{Host, Reply};
@@ -31,9 +40,11 @@ use unum_runtime::limits;
 use worker::Worker;
 
 pub struct Resources {
+    pub(crate) control: Arc<Control>,
     pub(crate) store: Arc<dyn ObjectStore>,
     db: crate::db::Db,
     refreshes: Arc<refresh::Refreshes>,
+    pub(crate) deliveries: Arc<pods::delivery::Deliveries>,
     /// Names and existence of browser profiles, never their site data.
     profiles: Option<::vault::BrowserVault>,
 }
@@ -63,22 +74,34 @@ impl Resources {
             std::fs::create_dir_all(&root)?;
             Arc::new(LocalFileSystem::new_with_prefix(root)?)
         };
-        let r = Self { store, db, refreshes: Default::default(), profiles: Some(profiles) };
-        r.import_capsules().await?;
+        let control = Arc::new(Control::default());
+        let (rev, policy) = crate::api::accounts::load_resources(&db).await?;
+        control.apply(rev, policy);
+        let r = Self {
+            control,
+            store,
+            db,
+            refreshes: Default::default(),
+            deliveries: Default::default(),
+            profiles: Some(profiles),
+        };
         Ok(r)
     }
 
     pub fn scoped(&self, owner: uuid::Uuid) -> Self {
         Self {
+            control: self.control.clone(),
             store: self.store.clone(),
             db: self.db.scoped(owner),
             refreshes: self.refreshes.clone(),
+            deliveries: self.deliveries.clone(),
             profiles: self.profiles.as_ref().map(|p| p.scoped(owner)),
         }
     }
 
     // Legacy capsule objects predate accounts. Only the primary account may
     // address unprefixed paths. Attachments resolve their own keys via SQL.
+    #[cfg(test)]
     fn object_path(&self, path: Path) -> Path {
         if self.db.owner == crate::PRIMARY {
             path
@@ -89,9 +112,16 @@ impl Resources {
 
     #[cfg(test)]
     async fn memory() -> Result<Self> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        Ok(Self { store, db, refreshes: Default::default(), profiles: None })
+        Ok(Self {
+            control: Default::default(),
+            store,
+            db,
+            refreshes: Default::default(),
+            deliveries: Default::default(),
+            profiles: None,
+        })
     }
 
     #[cfg(test)]
@@ -113,6 +143,7 @@ impl Resources {
         self.refreshes.recheck();
     }
 
+    #[cfg(test)]
     async fn list(&self, area: &str) -> Result<Vec<String>> {
         let mut stream = self.store.list(Some(&self.object_path(Path::from(format!("unum/{area}")))));
         let mut names = vec![];
@@ -127,15 +158,6 @@ impl Resources {
         }
         names.sort();
         Ok(names)
-    }
-    async fn read(&self, area: &str, name: &str) -> Result<Vec<u8>> {
-        let result = self
-            .store
-            .get(&self.object_path(key(area, name)?))
-            .await
-            .map_err(|_| anyhow::anyhow!("object unavailable"))?;
-        ensure!(result.meta.size <= 1024 * 1024, "object too large");
-        Ok(result.bytes().await?.to_vec())
     }
 }
 
@@ -314,9 +336,14 @@ fn code_specs_hide_unavailable_grants_and_fixtures() {
     for name in ["runtime_run", "dry_run"] {
         assert!(props(name)["read"].is_object());
         assert!(props(name)["calls"].is_object());
+        assert!(props(name)["calls"].get("maxItems").is_none());
         assert!(props(name).get("fetch").is_none());
         assert!(props(name).get("credentials").is_none());
         assert!(props(name).get("write").is_none());
+    }
+    for name in ["capsule_save", "capsule_preview", "capsule_capture"] {
+        assert!(props(name)["files"].get("maxProperties").is_none());
+        assert!(props(name)["changes"].get("maxProperties").is_none());
     }
     assert!(props("fetch").get("save_to").is_none());
     assert!(props("dry_run").get("responses").is_none());
@@ -338,7 +365,7 @@ pub fn specs() -> Vec<ToolSpec> {
     let request =
         json!({"type":"object","properties":{"url":string},"required":["url"],"additionalProperties":false});
     let mut run = json!({"code":string,"credentials":credentials,"read":names,"write":names,"fetch":{"type":"array","items":request,"description":"HTTP or HTTPS URL scopes, including IP addresses and ports. Vault credentials require HTTPS."},"args":{"type":"object"}});
-    run["calls"] = json!({"type":"array","items":string,"maxItems":32,"description":CALLS_DESCRIPTION});
+    run["calls"] = json!({"type":"array","items":string,"description":CALLS_DESCRIPTION});
     run["tests"] = string.clone();
     run["tool"] = string.clone();
     run["capsule"] = string.clone();
@@ -348,7 +375,8 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
     dry["storage"] = json!({"type":"object"});
-    let pod_files = json!({"type":"object","required":["server.js"],"maxProperties":64,"additionalProperties":{"type":"string"}});
+    let pod_files =
+        json!({"type":"object","required":["server.js"],"additionalProperties":{"type":"string"}});
     let pod_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
     let pod_id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"});
     let edits = json!({"type":"array","minItems":1,"maxItems":32,"items":{
@@ -414,7 +442,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec!["capsule"],
         ),
         (
-            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.DB SQLite, env.storage KV. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
+            "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares tools sharing DB and KV; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend: env.storage KV; declare database: true in capsule.json for PostgreSQL env.db (see storage reference). Use a separate setup POST for migrations. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
             json!({
                 "capsule":pod_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
@@ -423,19 +451,19 @@ pub fn specs() -> Vec<ToolSpec> {
                 "color":{"type":"string","enum":pods::COLORS},
                 "revision":{"type":"integer","minimum":0,"description":"0 for new; exact current revision for edits"},
                 "edits":edits,
-                "changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},
-                "files":pod_files,"code":{"type":"string","minLength":1,"description":"Complete ES module, up to 128 KiB"}
+                "changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},
+                "files":pod_files,"code":{"type":"string","minLength":1,"description":"Complete ES module"}
             }),
             vec!["capsule", "revision"],
         ),
         (
-            "Test unsaved Capsule code or files (same as capsule_save) from empty storage and SQLite, without any grants. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
+            "Test unsaved Capsule code or files (same as capsule_save) from empty KV storage, without database access or grants. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
             json!({"files":pod_files,"requests":pod_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
             vec![],
         ),
         (
             "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Optional synthetic requests seed temporary storage. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
-            json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
+            json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
     ];
@@ -603,6 +631,44 @@ fn profile_limits_disable_smart_shortcuts_and_source_disclosure() {
     assert_eq!(policy::decide(&p, "capsule__demo__lookup", None, false, &Value::Null), Decision::Deny);
 }
 
+/// The origin comes from host parsing, never from guest-supplied approval metadata.
+async fn approve_origin(
+    turn: &Turn<'_>,
+    host: &mut CodeHost<'_>,
+    p: &policy::Policy,
+    a: &unum_proto::pods::CapsuleAccess,
+    origin: &str,
+    operation: &str,
+) -> Result<()> {
+    ensure!(!turn.conv.unattended() && turn.refresh.is_none(), "interactive approval required");
+    let id = host.capsule_stack().last().context("not a capsule")?.clone();
+    let tool = access::network_tool(origin);
+    let global = access::scoped_policy(p, &Default::default());
+    let remember = host.capsule_stack().len() == 1
+        && p.delegated_by.is_none()
+        && !matches!(policy::rule(&global, tool), Some(Decision::Ask | Decision::Deny));
+    let key = script_digest(&json!(["capsule-origin", id, a.revision, origin]));
+    if remember && (host.remembers_origin(origin) || turn.conv.granted(p.revision, &key)) {
+        return Ok(());
+    }
+    let answer=turn.conv.ask(RequestKind::Approval{
+        subject:Some(unum_proto::client::ApprovalSubject::Capsule{id:id.clone()}),
+        tool:tool.into(),arguments:json!({"capsule":id,"origin":origin,"operation":operation}),
+        summary:format!("Capsule {id}: {operation} · {origin}. Data may leave Unum. Remembering allows this capsule to use this entire origin, including writes. Credential bindings remain separate."),
+        remember_chat:remember,remember_tool:remember,remember_service:false,action:None,
+    }).await;
+    ensure!(
+        &turn.current_policy().await? == p && access::load(turn.server, &id).await? == *a,
+        "Permissions changed during approval"
+    );
+    match answer {
+        Some(Answer::Approved) => {}
+        Some(Answer::ApprovedChat) if remember => turn.conv.grant(p.revision, key),
+        Some(Answer::ApprovedTool) if remember => host.remember_origin(origin)?,
+        _ => bail!("request not approved; do not retry"),
+    }
+    Ok(())
+}
 async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> {
     let mut arguments = arguments;
     if matches!(name, "capsule_save" | "capsule_capture" | "capsule_read")
@@ -667,6 +733,8 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
             tool: name.into(),
             arguments,
             summary,
+            subject: None,
+            remember_tool: false,
             remember_chat: false,
             remember_service: false,
             action: None,
@@ -768,7 +836,7 @@ pub(crate) async fn call(
         card
     };
     if matches!(name, "runtime_run" | "dry_run") {
-        return run(host, turn, name, approval_card(args), &current, None).await;
+        return Box::pin(run(host, turn, name, approval_card(args), &current, None)).await;
     }
     let decision = capsule_operation(&current, name, args, id, false);
     let mut ask = if name == "capsule_list" {
@@ -911,7 +979,7 @@ pub(crate) async fn call(
             json!({"deleted":id})
         }
         "capsule_create" => r.create_automation(field(args, "capsule")?, &create_epoch).await?,
-        "capsule_preview" => pods::preview(args).await?,
+        "capsule_preview" => pods::preview(args, &r.control).await?,
         "capsule_read" => r.read_pod_files(args).await?,
         "capsule_save" => {
             let (source, _, epoch) = save.context("missing draft")?;
@@ -927,16 +995,31 @@ pub(crate) async fn call(
             let save = data.as_object_mut().context("request")?.remove("save_to");
             let req: Fetch = serde_json::from_value(data)?;
             validate_direct_fetch(&req)?;
+            let policy = r.control.policy();
+            let report = |e: anyhow::Error| {
+                if let Some(f) = e.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
+                    r.control.report(f)
+                }
+                transport::direct_error(e, &req)
+            };
             if let Some(save) = save {
                 let dest = save.as_str().context("filename")?;
                 key("files", dest)?;
-                let response = transport::download(turn.vault, &req).await?;
-                let bytes = download_bytes(response, unum_proto::client::MAX_FILE_BYTES).await?;
-                let file = turn.server.attachments.stage(dest, bytes).await?;
+                let response = transport::download(turn.vault, &req, policy).await.map_err(report)?;
+                let file = turn.server.attachments.stage_stream(dest, response).await.map_err(|e| {
+                    let classified = e
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<vault::ApiError>())
+                        .and_then(|cause| {
+                            cause.fetch_fault(vault::Http::timeout_ms(req.timeout_ms, policy), policy)
+                        });
+                    report(classified.map_or(e, Into::into))
+                })?;
+                ensure!(turn.current_policy().await? == current, "Permissions changed during download");
                 turn.conv.show_attachments(std::slice::from_ref(&file)).await?;
                 json!(file)
             } else {
-                json!(transport::fetch(turn.vault, &req, |_| true).await?)
+                json!(transport::fetch(turn.vault, &req, |_| true, policy).await.map_err(report)?)
             }
         }
         n if n.starts_with("capsule_") => r.manage(n, args).await?,
@@ -949,16 +1032,6 @@ pub(crate) async fn call(
     }
     Ok(out.to_string())
 }
-async fn download_bytes(body: axum::body::Body, limit: usize) -> Result<Vec<u8>> {
-    let mut stream = body.into_data_stream();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = stream.try_next().await? {
-        limits::check("fetch save_to bytes", bytes.len().saturating_add(chunk.len()), limit)?;
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
 fn validate_fetch_url(url: &reqwest::Url, credential: bool) -> Result<()> {
     ensure!(
         matches!(url.scheme(), "http" | "https") && url.has_host(),
@@ -973,6 +1046,8 @@ fn validate_fetch_url(url: &reqwest::Url, credential: bool) -> Result<()> {
 }
 
 fn validate_direct_fetch(f: &Fetch) -> Result<()> {
+    ensure!(f.upload.is_none(), "upload is a worker-only operation");
+    ensure!(!f.stream, "stream requires worker JavaScript; use save_to for direct downloads");
     validate_fetch_url(&reqwest::Url::parse(&f.url)?, f.uses_secrets())?;
     ensure!(f.aliases().iter().all(|alias| f.credentials.contains_key(alias)), "missing credential alias");
     Ok(())
@@ -1018,6 +1093,7 @@ async fn input_path(turn: &Turn<'_>, name: &str) -> Result<Path> {
 }
 
 /// An agent turn, a schedule or a refresh: declared grants under tool policy.
+// Separate IPC metadata, never derived from upstream response headers or body.
 struct Chat<'a, 'h> {
     host: &'a mut CodeHost<'h>,
     turn: &'a Turn<'a>,
@@ -1026,8 +1102,13 @@ struct Chat<'a, 'h> {
     // Never trust a guest's trace when deciding if a request can transmit private inputs.
     sensitive: bool,
     net: Option<net::ToolSockets<'a>>,
+    streams: streams::Streams,
+    pg: Option<pg_store::Session>,
 }
 impl Host for Chat<'_, '_> {
+    fn streams(&mut self) -> Option<&mut streams::Streams> {
+        Some(&mut self.streams)
+    }
     fn budget(&mut self) -> &mut Budget {
         &mut self.host.budget
     }
@@ -1038,8 +1119,11 @@ impl Host for Chat<'_, '_> {
 impl Chat<'_, '_> {
     async fn authorized(&mut self, frame: Frame) -> Result<Reply> {
         let (turn, s) = (self.turn, self.script);
+        if let Some(pg) = &self.pg {
+            pg.external(&frame)?;
+        }
         check_turn(turn)?;
-        if !self.host.capsule_stack().is_empty() {
+        if !self.host.capsule_stack().is_empty() && !matches!(frame, Frame::Body { .. }) {
             ensure!(
                 &turn.current_policy().await? == self.policy,
                 "Permissions changed; request the tool again"
@@ -1053,27 +1137,78 @@ impl Chat<'_, '_> {
                     "undeclared tool: {name}; declare exact names in calls"
                 );
                 self.sensitive = true;
-                Reply::Tool(self.host.invoke(&name, arguments).await?)
+                Reply::Tool(Box::pin(self.host.invoke(&name, arguments)).await?)
+            }
+            Frame::Push { id, .. } | Frame::Finish { id, .. } => {
+                ensure!(&turn.current_policy().await? == self.policy, "Permissions changed during transfer");
+                self.host.check_stream_access().await?;
+                let result = match frame {
+                    Frame::Push { length, .. } => self.streams.push(id, length).await?,
+                    Frame::Finish { cancel, .. } => self.streams.finish(id, cancel).await?,
+                    _ => unreachable!(),
+                };
+                check_turn(turn)?;
+                self.host.check_stream_access().await?;
+                ensure!(&turn.current_policy().await? == self.policy, "Permissions changed during transfer");
+                result
+            }
+            Frame::Db(input) => {
+                ensure!(self.streams.sinks.is_empty(), "finish transfers before SQL");
+                let pg = self.pg.as_mut().context("No PostgreSQL capsule store bound")?;
+                if !pg.active()
+                    && let Some(approval) = turn.refresh.filter(|a| a.browser_run())
+                {
+                    let name = self.host.capsule_stack().last().context("capsule")?;
+                    Box::pin(approval.seal_for_sql(turn, name)).await?;
+                }
+                Box::pin(pg.call(input)).await?
+            }
+            Frame::ViewBody { .. } => bail!("view response outside browser"),
+            Frame::FileOpen { name } => {
+                ensure!(s.read.contains(&name), "unapproved file");
+                if self.host.capsule_stack().is_empty() {
+                    allowed(turn, "file_read").await?;
+                }
+                let file = turn.server.attachments.get(turn.conv.id, name.parse()?).await?;
+                Reply::Data(json!({"name":file.name,"type":file.mime,"size":file.size}))
+            }
+            Frame::FileSave { name, id } => {
+                ensure!(
+                    s.write.contains(&name) && self.policy.delegated_by.is_none() && turn.refresh.is_none(),
+                    "unapproved output file"
+                );
+                ensure!(&turn.current_policy().await? == self.policy, "Permissions changed during transfer");
+                if self.host.capsule_stack().is_empty() {
+                    allowed(turn, "file_send").await?;
+                }
+                self.streams.save(
+                    id,
+                    name,
+                    turn.server.attachments.scoped(turn.server.owner),
+                    self.host.budget.policy(),
+                )?
             }
             Frame::Read { name, offset, length } => {
                 ensure!(s.read.contains(&name), "unapproved file");
-                ensure!(length <= 2 * 1024 * 1024, "file read bytes: actual={length} limit=2097152");
+                unum_proto::runtime::RuntimeFault::check_bytes(
+                    "FILE_TRANSFER_LIMIT",
+                    usize::try_from(length).unwrap_or(usize::MAX),
+                    unum_proto::runtime::FILE_READ_BYTES,
+                )?;
                 if self.host.capsule_stack().is_empty() {
                     allowed(turn, "file_read").await?;
                 }
                 let path = input_path(turn, &name).await?;
                 let size = turn.runtime.store.head(&path).await?.size;
                 let bytes = if offset >= size || length == 0 {
-                    String::new()
+                    axum::body::Bytes::new()
                 } else {
-                    STANDARD.encode(
-                        turn.runtime
-                            .store
-                            .get_range(&path, offset..offset.saturating_add(length).min(size))
-                            .await?,
-                    )
+                    turn.runtime
+                        .store
+                        .get_range(&path, offset..offset.saturating_add(length).min(size))
+                        .await?
                 };
-                Reply::Data(json!({"body":bytes}))
+                Reply::Binary(bytes)
             }
             Frame::Net(args) => {
                 let net = self.net.as_mut().context("sockets require an installed capsule tool")?;
@@ -1082,34 +1217,66 @@ impl Chat<'_, '_> {
             }
             Frame::Permissions(_) => {
                 let id = self.host.capsule_stack().last().context("not a capsule")?;
-                Reply::Tool(net::status(&access::load(turn.server, id).await?).to_string())
+                Reply::Tool(
+                    net::status(&access::effective(access::load(turn.server, id).await?, self.policy))
+                        .to_string(),
+                )
+            }
+            Frame::Body { id, cancel } => {
+                ensure!(
+                    &turn.current_policy().await? == self.policy,
+                    "Permissions changed while reading response"
+                );
+                self.host.check_stream_access().await?;
+                let reply = self.streams.read_frame(id, cancel).await?;
+                check_turn(turn)?;
+                ensure!(
+                    &turn.current_policy().await? == self.policy,
+                    "Permissions changed while reading response"
+                );
+                self.host.check_stream_access().await?;
+                reply
             }
             Frame::Fetch(mut request) if !self.host.capsule_stack().is_empty() => {
                 let id = self.host.capsule_stack().last().context("not a capsule")?;
                 let a = access::load(turn.server, id).await?;
-                if net::authorize_fetch(&a, &mut request)? {
+                let mut approval_ms = 0;
+                if net::authorize_fetch(&access::effective(a.clone(), self.policy), &mut request)? {
                     ensure!(
                         !turn.conv.unattended() && turn.refresh.is_none(),
                         "interactive approval required"
                     );
-                    approve(
-                        turn,
-                        "fetch",
-                        json!({"capsule":id,"url":request.url,"method":request.method,"credentials":request.uses_secrets().then(||request.aliases()),"sign":request.sign,"secret_headers":(!request.secret_headers.is_empty()).then(||request.secret_headers.keys().collect::<Vec<_>>()),"secret_body":request.secret_body.as_ref().map(|_| true)}),
-                    )
-                    .await?;
+                    let started = std::time::Instant::now();
+                    let origin = net::fetch_url(&request.url)?.origin().ascii_serialization();
+                    let operation = format!(
+                        "{}{}",
+                        request.method,
+                        if request.uses_secrets() { " with Vault authentication" } else { "" }
+                    );
+                    approve_origin(turn, self.host, self.policy, &a, &origin, &operation).await?;
+                    approval_ms = started.elapsed().as_millis() as u64;
                 }
-                let _guard = access::credential_use(turn.server).await;
+                let guard = access::credential_use(turn.server).await;
                 ensure!(
-                    &turn.current_policy().await? == self.policy,
+                    &guard.validate(turn.current_policy()).await? == self.policy,
                     "Permissions changed; request the tool again"
                 );
                 self.sensitive = true;
-                Reply::Data(json!(transport::fetch(turn.vault, &request, |_| true).await?))
+                let result = self
+                    .streams
+                    .start(turn.vault, &request, |_| true, self.host.budget.policy(), approval_ms)
+                    .await;
+                transport::recover(
+                    result,
+                    matches!(request.method.as_str(), "GET" | "HEAD"),
+                    false,
+                    approval_ms,
+                )?
             }
             Frame::Fetch(mut f) => {
                 let decision = allowed(turn, "fetch").await?;
                 let grant = authorize_script_fetch(s, &mut f)?;
+                let mut approval_ms = 0;
                 if decision == Decision::Ask
                     && (self.sensitive
                         || !matches!(f.method.as_str(), "GET" | "HEAD")
@@ -1117,30 +1284,30 @@ impl Chat<'_, '_> {
                         || f.body.is_some()
                         || !f.headers.is_empty())
                 {
+                    let started = std::time::Instant::now();
                     approve(turn, "fetch", json!(f)).await?;
+                    approval_ms = started.elapsed().as_millis() as u64;
                     ensure!(
                         &turn.current_policy().await? == self.policy,
                         "Permissions changed; request the tool again"
                     );
                 }
+                let _credential =
+                    if f.uses_secrets() { Some(access::credential_use(turn.server).await) } else { None };
+                let current = match &_credential {
+                    Some(guard) => guard.validate(turn.current_policy()).await?,
+                    None => turn.current_policy().await?,
+                };
+                ensure!(&current == self.policy, "Permissions changed before transfer");
                 self.sensitive |= f.uses_secrets();
-                Reply::Data(json!(transport::fetch(turn.vault, &f, |url| in_scope(grant, url)).await?))
+                let result = self
+                    .streams
+                    .start(turn.vault, &f, |url| in_scope(grant, url), self.host.budget.policy(), approval_ms)
+                    .await;
+                transport::recover(result, matches!(f.method.as_str(), "GET" | "HEAD"), false, approval_ms)?
             }
         })
     }
-}
-
-#[tokio::test]
-async fn save_to_preserves_stream_errors_and_enforces_size() -> Result<()> {
-    use axum::body::Body;
-    let body = Body::from_stream(futures::stream::iter([
-        Ok(vec![1u8]),
-        Err(std::io::Error::other("response rejected")),
-    ]));
-    assert_eq!(download_bytes(body, 2).await.unwrap_err().to_string(), "response rejected");
-    assert_eq!(download_bytes(Body::from("ab"), 2).await?, b"ab");
-    assert!(download_bytes(Body::from("abc"), 2).await.unwrap_err().to_string().contains("save_to"));
-    Ok(())
 }
 
 #[test]
@@ -1223,8 +1390,15 @@ pub(crate) async fn scheduled(
 ) -> Result<String> {
     check_turn(turn)?;
     let policy = turn.current_policy().await?;
-    run(host, turn, "runtime_run", json!({"capsule":name,"tool":tool,"args":args}), &policy, Some(digest))
-        .await
+    Box::pin(run(
+        host,
+        turn,
+        "runtime_run",
+        json!({"capsule":name,"tool":tool,"args":args}),
+        &policy,
+        Some(digest),
+    ))
+    .await
 }
 // Both entry points execute the same installed code. Resolve Smart before applying
 // explicit rules, never by clearing an Ask after the fact.
@@ -1293,12 +1467,17 @@ async fn run(
     };
     let capsule_name = obj.remove("capsule");
     let mut original = None;
-    let mut pod_db = None;
+    let mut native_pg = false;
     let mut modules = BTreeMap::new();
     let mut selected = None;
     let mut capsule = if let Some(name) = &capsule_name {
         let capsule_id = name.as_str().context("capsule name")?;
         let mut snapshot = r.snapshot(capsule_id).await?;
+        native_pg = pg_store::requested(&snapshot.files);
+        ensure!(
+            !native_pg || (!dry && !(nested && turn.refresh.is_some_and(|a| a.browser_run()))),
+            "PostgreSQL requires a live capsule; nested browser refresh writes are not supported"
+        );
         if let Some(approval) = turn.refresh {
             approval.overlay(capsule_id, &mut snapshot)?;
         }
@@ -1330,9 +1509,9 @@ async fn run(
         // needs no blanket runtime approval. Inline code still follows runtime_run.
         if !dry
             && !nested
+            && !native_pg
             && !snapshot.files.get("capsule.json").is_some_and(|m| m.contains("permissions"))
             && snapshot.storage.is_empty()
-            && snapshot.db_image.is_empty()
             && script.read.is_empty()
             && script.write.is_empty()
             && script.fetch.is_empty()
@@ -1346,10 +1525,6 @@ async fn run(
             saved_files = Some((snapshot.revision, snapshot.files));
         }
         original = Some(snapshot.generation);
-        if selected.is_some() {
-            // A simulation can exercise SQL but must never inherit the installed image.
-            pod_db = Some(if dry { String::new() } else { snapshot.db_image });
-        }
         Capsule { script, storage: snapshot.storage }
     } else {
         ensure!(
@@ -1360,19 +1535,19 @@ async fn run(
     };
     let s = &capsule.script;
     ensure!(!s.code.is_empty(), "empty script");
-    limits::check("script bytes", s.code.len(), 256 * 1024)?;
-    limits::check("read grants", s.read.len(), 32)?;
-    limits::check("write grants", s.write.len(), 16)?;
-    limits::check("fetch grants", s.fetch.len(), 8)?;
-    limits::check("tool grants", s.calls.len(), 32)?;
+    unum_proto::runtime::RuntimeFault::check_bytes(
+        "CAPSULE_SOURCE_LIMIT",
+        s.code.len(),
+        project::SOURCE_BYTES,
+    )?;
     let mut bindings = host.bindings(capsule_name.is_none());
     if turn.policy.delegated_by.is_some() {
         bindings.write = false;
     }
     if let Some(mut req) = mock {
         req.bindings = Some(bindings);
-        req.pod_db_write = pod_db.is_some();
-        req.pod_db = pod_db;
+        req.capsule = capsule_name.is_some();
+        req.pg_host = false;
         req.modules = modules;
         req.code = execution_code(s, selected.is_some());
         if req.tests.is_empty() {
@@ -1381,10 +1556,12 @@ async fn run(
         req.args = data.get("args").unwrap_or(&s.args).clone();
         ensure!(!req.live, "dry runs cannot make live requests");
         let has_tests = !req.tests.trim().is_empty();
-        let WorkerMessage::Done(mut out) = Worker::start(req).await?.next().await? else {
+        let WorkerMessage::Done(out) = Worker::start(req, &r.control).await?.next().await? else {
             bail!("unexpected host call during dry run")
         };
-        out.pod_db = None;
+        if let Some(f) = out.fault {
+            return Err(f.into());
+        }
         let ok = out.error.is_none()
             && out.tests.iter().all(|t| t.error.is_none())
             && (!has_tests || !out.tests.is_empty());
@@ -1396,7 +1573,7 @@ async fn run(
     );
     if let Some(id) = capsule_name.as_ref().and_then(Value::as_str) {
         host.enter(id).await?;
-        let access = access::load(turn.server, id).await?;
+        let access = access::effective(access::load(turn.server, id).await?, policy);
         for (used, tool) in [(!s.read.is_empty(), "file_read"), (!s.write.is_empty(), "file_send")] {
             if used {
                 ask |= net::asks(access.tools.get(tool))?;
@@ -1450,9 +1627,10 @@ async fn run(
     }
     let stored_keys = capsule.storage.len();
     let mut req = Execution {
+        pg_host: false,
+        policy: Default::default(),
         bindings: Some(bindings),
-        pod_db_write: pod_db.is_some(),
-        pod_db,
+        capsule: capsule_name.is_some(),
         modules,
         live: true,
         tests: String::new(),
@@ -1463,24 +1641,69 @@ async fn run(
         responses: Default::default(),
         tool_results: Default::default(),
     };
+    // Bound eager input buffering before the worker checks the full encoded frame.
+    let mut input_bytes = 0;
     for name in &s.read {
+        if req.inputs.contains_key(name) {
+            continue;
+        }
         let path = input_path(turn, name).await?;
         let meta = r.store.head(&path).await?;
         if meta.size <= 512 * 1024
             && let Ok(text) = String::from_utf8(r.store.get(&path).await?.bytes().await?.to_vec())
         {
+            input_bytes += name.len() + text.len();
+            unum_proto::runtime::RuntimeFault::check_bytes("WORKER_INPUT_LIMIT", input_bytes, limits::IPC)?;
             req.inputs.insert(name.clone(), text);
         }
     }
-    let sensitive =
-        !s.read.is_empty() || !req.storage.is_empty() || req.pod_db.as_ref().is_some_and(|db| !db.is_empty());
+    let sensitive = !s.read.is_empty() || !req.storage.is_empty() || native_pg;
     let net = match (selected.as_deref(), original.as_deref()) {
         (Some(_), Some(stamp)) => Some(net::ToolSockets::new(stamp)),
         _ => None,
     };
-    let out = exchange::live(&mut Chat { host, turn, script: s, sensitive, policy, net }, req).await?;
+    let pg = if native_pg {
+        let name = capsule_name.as_ref().and_then(Value::as_str).context("capsule")?;
+        pg_store::Session::install(&mut req);
+        Some(
+            Box::pin(pg_store::Session::bind(
+                &r.db,
+                name,
+                false,
+                host.budget.policy(),
+                &r.control,
+                original.as_deref().context("missing stamp")?,
+            ))
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut chat = Chat { host, turn, script: s, sensitive, policy, net, streams: Default::default(), pg };
+    // Keep the nested tool/transport future off the refresh task stack.
+    let out = Box::pin(exchange::live(&mut chat, req)).await?;
+    let pg = chat.pg.take();
+    let staged = std::mem::take(&mut chat.streams.staged);
+    drop(chat);
+    if !staged.is_empty() {
+        let mut names = std::collections::BTreeSet::new();
+        ensure!(
+            staged.iter().all(|a| names.insert(&a.name)
+                && !out.binary_files.contains_key(&a.name)
+                && !out.files.contains_key(&a.name)),
+            "duplicate output file"
+        );
+        host.check_stream_access().await?;
+        ensure!(&turn.current_policy().await? == policy, "Permissions changed during transfer");
+        if capsule_name.is_none() {
+            allowed(turn, "file_send").await?;
+        }
+    }
     if capsule_name.is_some() {
         ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
+    }
+    if let Some(fault) = out.fault {
+        return Err(fault.into());
     }
     if let Some(error) = out.error {
         bail!("{error}")
@@ -1499,10 +1722,19 @@ async fn run(
         let name = name.as_str().context("capsule name")?;
         let expected = original.as_deref().context("missing snapshot")?;
         let changed = stored_keys != out.storage.len();
-        if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
-            approval.stage(name, expected, &out.storage, out.pod_db.as_deref(), changed)?;
+        if let Some(pg) = pg {
+            host.check_stream_access().await?;
+            if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
+                Box::pin(approval.seal_for_sql(turn, name)).await?;
+            }
+            Box::pin(pg.finish(expected, policy.revision, &out.storage)).await?;
+            if changed {
+                r.changed();
+            }
+        } else if let Some(approval) = turn.refresh.filter(|a| a.browser_run()) {
+            approval.stage(name, expected, &out.storage, changed)?;
         } else {
-            r.commit_capsule(name, expected, &out.storage, out.pod_db.as_deref()).await?;
+            r.commit_capsule(name, expected, &out.storage).await?;
             // Capsule metadata exposes the key count, not values or execution generations.
             if changed {
                 r.changed();
@@ -1517,7 +1749,25 @@ async fn run(
         let file = turn.server.attachments.stage(name, bytes).await?;
         turn.conv.show_attachments(&[file]).await?;
     }
-    let response = json!({"result":out.result,"log":out.log,"files":out.files.keys().chain(out.binary_files.keys()).collect::<Vec<_>>()});
+    let names = out
+        .files
+        .keys()
+        .chain(out.binary_files.keys())
+        .chain(staged.iter().map(|a| &a.name))
+        .collect::<Vec<_>>();
+    if !staged.is_empty() {
+        turn.conv.show_attachments(&staged).await?;
+    }
+    if !nested && let Some(change) = host.take_pending() {
+        let id = host.capsule_stack().last().context("missing capsule")?;
+        // Do not misrepresent a completed external operation as failed if the
+        // owner concurrently revoked access or saving the preference failed.
+        if access::save_checked(turn.server, id, change, Some(policy.revision)).await.is_err() {
+            tracing::warn!("capsule approval preference not confirmed after execution");
+            return Ok(json!({"result":out.result,"log":out.log,"files":names,"approval_saved":null,"retryable":false}).to_string());
+        }
+    }
+    let response = json!({"result":out.result,"log":out.log,"files":names});
     Ok(response.to_string())
 }
 

@@ -58,7 +58,7 @@ def prepare(names: list[str], root: Path, env: dict, log: BinaryIO) -> dict:
         run('flutter', 'pub', 'get', '--enforce-lockfile', cwd='app')
         run('flutter', 'gen-l10n', cwd='app')
     if desktop:
-        linux_build(run, root / 'bin', result['UNUM_TEST_SERVER'])
+        linux_build(run, root / 'bin')
     if web:
         # Stable absolute -o for incremental compilation, separate from release
         # and capture outputs. Never serve this scratch directory directly.

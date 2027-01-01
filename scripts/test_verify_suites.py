@@ -65,6 +65,11 @@ class IntegrationSuites(unittest.TestCase):
         tag = '0123456789ab-0123456789abcdef'
         stack = 'unum-' + tag + '-1'
         env = dict(STACK=stack, UNUM_IMAGE_TAG='verify-' + tag)
+        isolated = browser_argv(env, browser=False)
+        self.assertEqual(isolated[isolated.index('--network') + 1], 'none')
+        self.assertNotIn('-e', isolated)
+        self.assertIn('--read-only', isolated)
+        self.assertIn('--cap-drop=ALL', isolated)
         args = browser_argv(env)
         self.assertEqual(args[args.index('--network') + 1], stack + '_cdp')
         self.assertEqual(args[-1], 'unum-test-module:verify-' + tag)

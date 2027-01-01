@@ -74,25 +74,20 @@ pub(crate) async fn status(store: &Store, session: Uuid) -> Result<Option<(Uuid,
 }
 
 // Serialize consent changes with the session FK and management withdrawal.
-// SQLite starts with a write; PostgreSQL locks only these rows. No locks on HTTP.
+// Never hold row locks during HTTP requests.
 async fn lock(store: &Store, tx: &mut AnyConnection, session: Uuid) -> Result<bool, Failure> {
     let owner = store.db.owner.to_string();
     let id = session.to_string();
-    macro_rules! locked {
-        ($sql:literal) => {
-            if store.db.sqlite { $sql } else { concat!($sql, " FOR UPDATE") }
-        };
-    }
-    sqlx::query(locked!(
+    sqlx::query(
         "SELECT s.id FROM sessions s JOIN accounts a ON a.id=s.owner_id WHERE s.owner_id=$1
-            AND s.id=$2 AND a.status='active'"
-    ))
+            AND s.id=$2 AND a.status='active' FOR UPDATE",
+    )
     .bind(&owner)
     .bind(&id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Failure::Denied)?;
-    let sql = locked!("SELECT push_blocked FROM connect_devices WHERE owner_id=$1 AND session_id=$2");
+    let sql = "SELECT push_blocked FROM connect_devices WHERE owner_id=$1 AND session_id=$2 FOR UPDATE";
     match sqlx::query_scalar::<_, i64>(sql).bind(owner).bind(id).fetch_optional(tx).await? {
         None => Ok(false),
         Some(0) => Ok(true),
@@ -104,13 +99,11 @@ pub(crate) async fn disable(store: &Store, session: Uuid) -> Result<(), Failure>
     let mut tx = store.db.pool.begin().await?;
     let owner = store.db.owner.to_string();
     let id = session.to_string();
-    if !store.db.sqlite {
-        sqlx::query("SELECT id FROM sessions WHERE owner_id=$1 AND id=$2 FOR UPDATE")
-            .bind(&owner)
-            .bind(&id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    }
+    sqlx::query("SELECT id FROM sessions WHERE owner_id=$1 AND id=$2 FOR UPDATE")
+        .bind(&owner)
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
     sqlx::query("UPDATE connect_devices SET push=0,push_epoch=$3 WHERE owner_id=$1 AND session_id=$2")
         .bind(&owner)
         .bind(&id)
@@ -201,15 +194,6 @@ impl Attempt<'_> {
         let mut tx = self.store.db.pool.begin().await?;
         let owner = self.store.db.owner.to_string();
         let session = self.session.to_string();
-        if self.store.db.sqlite {
-            sqlx::query(
-                "UPDATE push_targets SET delete_after=delete_after WHERE device_id=$1 AND server_id=$2",
-            )
-            .bind(self.device.to_string())
-            .bind(self.server.to_string())
-            .execute(&mut *tx)
-            .await?;
-        }
         let paired = lock(self.store, &mut tx, self.session).await?;
         if expires_at <= now() {
             return Err(Failure::Central);
@@ -472,7 +456,7 @@ mod tests {
     #[tokio::test]
     async fn rotation_restart_logout_and_stale_publish() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("broker.db"));
+        let url = unum_test_db::for_path(&dir.path().join("broker.db")).await?;
         let store = Store::new(Db::connect(&url).await?);
         let session = store.create_session("Android", None).await?.0.id;
         let server = Uuid::new_v4();
@@ -518,7 +502,8 @@ mod tests {
     #[tokio::test]
     async fn consent_expiry_and_admin_withdrawal_do_not_change_remote() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("consent.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("consent.db")).await?).await?);
         let session = store.create_session("iOS", None).await?.0.id;
         let fp = URL_SAFE_NO_PAD.encode([6; 32]);
         assert!(store.register_connect_device(session, &fp, false, true).await?);
@@ -558,7 +543,7 @@ mod tests {
     async fn ambiguous_delete_is_not_replayed_after_restart() -> Result<()> {
         use tokio::io::AsyncReadExt;
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("uncertain.db"));
+        let url = unum_test_db::for_path(&dir.path().join("uncertain.db")).await?;
         let store = Store::new(Db::connect(&url).await?);
         let mut identity = crate::connect::test_identity()?.with_test_push_key()?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -630,7 +615,8 @@ mod tests {
         identity
             .loopback_relay_transport(port, config["managementBearer"].as_str().context("missing auth")?)?;
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("hono.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("hono.db")).await?).await?);
         let direct = store.create_session("Android", None).await?.0.id;
         let paired = store.create_session("iOS", None).await?.0.id;
         assert!(store.register_connect_device(paired, &URL_SAFE_NO_PAD.encode([5; 32]), false, true).await?);

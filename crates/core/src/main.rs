@@ -14,6 +14,7 @@ mod chat;
 mod composition;
 mod connect;
 mod context;
+mod database_config;
 mod db;
 mod devices;
 mod diagnostics;
@@ -59,15 +60,14 @@ pub struct Args {
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
     /// Offline, single-use legacy primary account binding. Read the original OIDC subject from stdin.
-    #[arg(long, conflicts_with = "desktop")]
-    restore_legacy_oidc_admin: bool,
-    /// Desktop child: report readiness on stdout and exit on parent EOF.
     #[arg(long)]
-    desktop: bool,
+    restore_legacy_oidc_admin: bool,
+    /// Offline capsule database administration. Never accepts SQL or credentials.
+    #[arg(long,num_args=1..,conflicts_with="restore_legacy_oidc_admin")]
+    capsule_store: Vec<String>,
     #[arg(long, env = "CORE_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
-    /// `sqlite:///path/core.db` or `postgres://...`. Defaults to a SQLite file
-    /// in the data directory.
+    /// Core PostgreSQL URL. Normal startup also requires separate Hub and Vault URLs.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
     /// Directory with the Flutter web build, served at `/`.
@@ -82,6 +82,9 @@ pub struct Args {
     vault_database_url: Option<String>,
     #[arg(long, env = "VAULT_KEY_FILE")]
     vault_key_file: Option<PathBuf>,
+    /// Independent raw 32-byte key mounted for network PostgreSQL capsule logins.
+    #[arg(long, env = "CAPSULE_DB_KEY_FILE")]
+    capsule_db_key_file: Option<PathBuf>,
     /// Without a mode, a configured CDP URL retains the legacy external behavior.
     #[arg(long, env = "BROWSER_BACKEND", value_enum)]
     browser_backend: Option<browser::Mode>,
@@ -158,7 +161,6 @@ impl App {
             devices: devices::Devices::default(),
             browsers: browser::Browsers::from_config(
                 args.browser_backend,
-                args.desktop,
                 args.browser_cdp_url.take(),
                 browser_vault,
                 std::time::Duration::from_secs(args.browser_idle_secs),
@@ -174,9 +176,9 @@ fn main() -> Result<()> {
     if std::env::args_os().skip(1).eq(["runtime"]) {
         return unum_runtime::worker();
     }
-    // Unoptimized nested capsule dispatch exceeds the default Windows worker
+    // Unoptimized nested capsule dispatch exceeds the default debug worker
     // stack. Reserve headroom on debug workers, not in the sandbox or release.
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -184,11 +186,11 @@ fn main() -> Result<()> {
             .build()?
             .block_on(serve())
     }
-    #[cfg(not(all(windows, debug_assertions)))]
+    #[cfg(not(debug_assertions))]
     serve()
 }
 
-#[cfg_attr(not(all(windows, debug_assertions)), tokio::main)]
+#[cfg_attr(not(debug_assertions), tokio::main)]
 async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -197,26 +199,27 @@ async fn serve() -> Result<()> {
         )
         .init();
     let mut args = Args::parse();
-    let desktop = args.desktop;
-    // Lock before opening databases: a second app must not run recovery or jobs.
-    let _guard = if desktop {
-        std::fs::create_dir_all(&args.data_dir)?;
-        let file = std::fs::File::create(args.data_dir.join("server.lock"))?;
-        file.try_lock()?;
-        std::thread::spawn(|| {
-            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-            std::process::exit(0);
-        });
-        Some(file)
-    } else {
-        None
-    };
-    let database_url = args
-        .database_url
-        .clone()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| unum_proto::sqlite::url(&args.data_dir.join("core.db")));
-    let db = db::Db::connect(&database_url).await?;
+    let maintenance = !args.capsule_store.is_empty() || args.restore_legacy_oidc_admin;
+    let database_url = database_config::validate(
+        args.database_url.as_deref(),
+        args.hub_database_url.as_deref(),
+        args.vault_database_url.as_deref(),
+        maintenance,
+    )?;
+    if !args.restore_legacy_oidc_admin {
+        if let Some(path) = args.capsule_db_key_file.as_deref() {
+            let vault = args.vault_key_file.clone().unwrap_or_else(|| args.data_dir.join("vault/master.key"));
+            anyhow::ensure!(
+                path != vault && (!vault.exists() || !same_file::is_same_file(path, &vault)?),
+                "separate Vault and capsule keys required"
+            );
+        }
+        runtime::pg_store::configure(database_url, args.capsule_db_key_file.as_deref())?;
+    }
+    let db = db::Db::connect(database_url).await?;
+    if !args.capsule_store.is_empty() {
+        return runtime::pg_store::maintenance(&db, &args.capsule_store).await;
+    }
     let store = Store::new(db.clone());
     let auth = api::oidc::Auth::load()?;
     if args.restore_legacy_oidc_admin {
@@ -226,16 +229,10 @@ async fn serve() -> Result<()> {
     // After migrations and before listeners, background jobs or Connect writers.
     // A failed optional identity must never take down ordinary direct access.
     // Never create a key in an external deployment's disposable filesystem.
-    let local_dir = (db.sqlite
-        && args.database_url.is_none()
-        && args.hub_database_url.is_none()
-        && args.vault_database_url.is_none()
-        && args.vault_key_file.is_none())
-    .then_some(args.data_dir.as_path());
     let (vault, browser_vault) =
         Vault::open(args.data_dir.join("vault"), args.vault_database_url.take(), args.vault_key_file.take())
             .await?;
-    args.connect = connect::Controller::configure(&db.pool, &vault_key, local_dir, &vault).await;
+    args.connect = connect::Controller::configure(&db.pool, &vault_key, &vault).await;
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let hub =
         Environments::open(args.data_dir.join("environments"), args.hub_database_url.as_deref()).await?;
@@ -249,10 +246,7 @@ async fn serve() -> Result<()> {
         _ => store::new_setup_code(),
     };
     let needs_setup = !store.is_configured().await?;
-    if desktop && needs_setup {
-        anyhow::ensure!(args.listen.ip().is_loopback(), "finish setup locally before enabling sharing");
-    }
-    if !desktop && needs_setup {
+    if needs_setup {
         warn!("this server is not set up yet. Open the web client and enter setup code {setup_code}");
     }
     if !args.web_dir.join("index.html").exists() {
@@ -262,18 +256,39 @@ async fn serve() -> Result<()> {
     app.start_maintenance();
     let central = app.args.connect.clone();
     central.start(&app).await;
-    let setup_for_app = app.setup_code.clone();
     let listen = listener.local_addr()?;
     tokio::spawn(scheduler::worker(app.clone()));
     let router = api::router(app);
-    if desktop {
-        use std::io::Write;
-        println!("UNUM_READY {}", if needs_setup { setup_for_app.as_ref() } else { "-" });
-        std::io::stdout().flush()?;
-    }
+    let shutdown = shutdown_signal()?;
     info!(addr = %listen, "unum-server listening");
-    let result = axum::serve(listener, router).await;
+    let result = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
     central.shutdown().await;
     result?;
     Ok(())
+}
+
+// As container PID 1 we must explicitly handle Docker's SIGTERM. Register
+// before announcing readiness, then let Axum drain in-flight requests.
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        let signal = tokio::select! {
+            _ = terminate.recv() => "SIGTERM",
+            _ = interrupt.recv() => "SIGINT",
+        };
+        info!(signal, "draining HTTP connections");
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static> {
+    Ok(async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            warn!(%error, "failed to listen for Ctrl-C");
+        }
+    })
 }

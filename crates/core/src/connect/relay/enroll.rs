@@ -233,7 +233,8 @@ mod tests {
 
     async fn run(case: Case) -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("enroll.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("enroll.db")).await?).await?);
         let session = store.create_session("phone", None).await?.0.id;
         let actor = store.create_session("actor", None).await?.0.id;
         let fp = "A".repeat(43);

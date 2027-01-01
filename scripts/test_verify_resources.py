@@ -25,7 +25,7 @@ class SuiteResources(unittest.TestCase):
 
         self.assertEqual(using('browser'), {'browser', 'ui-browser', 'e2e'})
         self.assertEqual(using('test_site'), {'browser', 'ui-browser', 'e2e'})
-        self.assertEqual(using('module'), {'browser'})
+        self.assertEqual(using('module'), {'browser', 'vault'})
         self.assertEqual(using('mcp_ttl'), {'e2e', 'mcp-refresh', 'ui-mcp'})
         self.assertEqual(using('native_module'), {'vault'})
         self.assertEqual(using('native_envd'), {'e2e'})
@@ -33,7 +33,7 @@ class SuiteResources(unittest.TestCase):
         self.assertEqual(using('envd'), ENVD_SUITES)
         self.assertEqual(ENVD_SUITES, {'e2e', 'ui-context', 'ui-projects', 'ui-requests', 'ui-subagents', 'ui-tour'})
         self.assertEqual(SUITES - using('mock_llm'), {
-            'browser', 'vault', 'mcp-refresh', 'ui-motion', 'ui-models', 'ui-drop', 'ui-flows-phone',
+            'browser', 'vault', 'mcp-refresh', 'ui-motion', 'ui-models', 'ui-flows-phone',
         })
 
     def test_preview_distinguishes_external_and_module_helpers(self):

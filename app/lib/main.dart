@@ -137,11 +137,7 @@ class _DemoHostState extends State<DemoHost> {
       if (!booted) {
         boot();
       } else if (live.stage == AppStage.ready) {
-        live.device.link.connectTo(
-          live.config,
-          accountId: live.accountId,
-          host: live.config?.local == true ? live.device.server : null,
-        );
+        live.device.link.connectTo(live.config, accountId: live.accountId);
         live.device.computer?.signedIn(live.config!, accountId: live.accountId);
       }
     }

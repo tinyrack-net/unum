@@ -1,4 +1,26 @@
--- The vault keeps its own database so a dump of core's data holds no
--- sealed secrets, and core's role cannot read the vault's tables.
-CREATE DATABASE vault;
+-- Fresh dedicated cluster only. postgres owns the databases, not the apps.
+\set ON_ERROR_STOP on
+ALTER ROLE postgres PASSWORD NULL;
+REVOKE ALL ON DATABASE postgres, template1, template0 FROM PUBLIC;
+CREATE ROLE core LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hub LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE vault LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE DATABASE core;
 CREATE DATABASE hub;
+CREATE DATABASE vault;
+REVOKE ALL ON DATABASE core, hub, vault FROM PUBLIC;
+-- Core migrations need TEMP and pg_trgm; capsule provisioning creates schemas.
+GRANT CONNECT, CREATE, TEMP ON DATABASE core TO core;
+GRANT CONNECT ON DATABASE hub TO hub;
+GRANT CONNECT ON DATABASE vault TO vault;
+
+\connect hub
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO hub;
+\connect vault
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO vault;
+\connect core
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO core;
+\i /etc/unum-broker.sql

@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Dependency builds of core's TestApp do not set cfg(test) on env-hub.
+test-postgres = ["dep:unum-test-db"]
+
 [dependencies]
+unum-test-db = { path = "../test-db", optional = true }
 unum-proto.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -19,4 +24,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+unum-test-db = { path = "../test-db" }
 tempfile = "3"

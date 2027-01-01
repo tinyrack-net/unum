@@ -101,7 +101,8 @@ mod tests {
     #[tokio::test]
     async fn startup_retries_only_orphans_and_keeps_queues_independent() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("cleanup.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("cleanup.db")).await?).await?);
         let mut identity = test_identity()?.with_test_push_key()?;
         assert!(start(&store, None, Queue::Remote).is_none());
         assert!(start(&store, Some(&Arc::new(identity.clone())), Queue::Remote).is_none());

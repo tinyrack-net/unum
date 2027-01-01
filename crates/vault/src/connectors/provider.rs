@@ -409,7 +409,7 @@ mod tests {
         let http =
             reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
         let vault = Vault(Arc::new(App {
-            store: Store::connect("sqlite::memory:", Sealer::new([3; 32])).await?,
+            store: Store::connect(&unum_test_db::fresh().await?, Sealer::new([3; 32])).await?,
             http: http.clone(),
             llm: http,
             flows: Default::default(),

@@ -6,7 +6,7 @@ use unum_proto::{agents::AgentProfiles, policy::Policy};
 
 impl Db {
     // All global writers must serialize even if this account has no policy yet.
-    // The upsert takes a write lock through commit on SQLite and PostgreSQL.
+    // The upsert takes a write lock through commit.
     pub(super) async fn lock_policy(&self, conn: &mut AnyConnection) -> Result<Policy> {
         let raw: String = sqlx::query_scalar(
             "INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3) \

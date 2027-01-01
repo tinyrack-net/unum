@@ -191,6 +191,18 @@ pub struct SkillCatalog {
 }
 
 impl SkillCatalog {
+    pub(crate) fn restrict_prompt_to(&self, initial: &Self) -> Self {
+        let entries = self
+            .entries
+            .iter()
+            .filter(|(s, _)| {
+                initial.entries.iter().any(|(old, _)| old.id == s.id && old.revision == s.revision)
+            })
+            .cloned()
+            .collect();
+        Self { entries, create: self.create, hints: self.hints.clone() }
+    }
+
     pub fn readable(&self) -> bool {
         !self.entries.is_empty()
     }
@@ -406,7 +418,7 @@ mod tests {
 
     #[tokio::test]
     async fn skill_defaults_groups_and_profile_overrides() -> Result<()> {
-        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let mut p = Policy::default();
         let access = Permissions::new(&p, Read);
         assert!(access.project());
@@ -456,7 +468,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_skill_exception_filters_metadata_and_rechecks_mutations() -> Result<()> {
-        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let req =
             serde_json::from_value(json!({"name":"guide","description":"secret marker","body":"hello"}))?;
         let s = skills.put(None, req, SkillSource::User).await?.summary;

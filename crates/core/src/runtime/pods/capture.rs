@@ -10,30 +10,21 @@ static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Default, Clone)]
 struct Sandbox {
+    control: Arc<crate::runtime::Control>,
     storage: BTreeMap<String, Value>,
-    image: String,
     calls: Vec<Value>,
 }
 impl Sandbox {
     async fn request(&mut self, files: &Files, request: PodRequest) -> Result<PodResponse> {
         let write = request.method == "POST";
-        let run = execution(
-            String::new(),
-            files.clone(),
-            Action::Http(request),
-            self.storage.clone(),
-            self.image.clone(),
-        )?;
-        let out = execute(run).await?;
+        let run = execution(String::new(), files.clone(), Action::Http(request), self.storage.clone())?;
+        let out = execute(run, &self.control).await?;
         let response = checked_response(&out)?;
         if !write {
-            ensure!(out.pod_db.is_none() && out.storage == self.storage, "GET is read-only");
+            ensure!(out.storage == self.storage, "GET is read-only");
         } else if (200..300).contains(&response.status) {
-            ensure!(serde_json::to_vec(&out.storage)?.len() <= MAX_STORAGE, "Capsule storage too large");
+            crate::runtime::catalog::storage(serde_json::to_vec(&out.storage)?.len())?;
             self.storage = out.storage;
-            if let Some(db) = out.pod_db {
-                self.image = db;
-            }
         }
         Ok(response)
     }
@@ -131,7 +122,7 @@ pub(in crate::runtime) async fn run(
     check(turn, args).await?;
     let bundle = offline_bundle(&files, args.get("actions"))?;
     let files = Arc::new(files);
-    let mut seed = Sandbox::default();
+    let mut seed = Sandbox { control: turn.runtime.control.clone(), ..Default::default() };
     if let Some(requests) = args.get("requests") {
         let requests: Vec<PodRequest> = serde_json::from_value(requests.clone())?;
         ensure!(requests.len() <= 6, "too many seed requests");

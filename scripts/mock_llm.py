@@ -54,6 +54,7 @@ import json
 import re
 import select
 import socketserver
+import threading
 import time
 import uuid
 
@@ -203,6 +204,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        if self.path == '/fixture/foreground-done' and self.client_address[0] == '127.0.0.1':
+            self.server.foreground_done.set()
+            return self.send_json(200, {'released': True})
         if native(self):
             return
         if not self.path.rstrip("/").endswith("/chat/completions"):
@@ -279,6 +283,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             chunks = [(delay, {"content": f"{i}\n" if i < b else str(i)}) for i in range(a, b + 1)]
         elif verb == "slow":
             delay, _, text = rest.partition(" ")
+            if text == 'waiting CHECK_IDLE_GOAL' and not self.server.foreground_done.wait(20):
+                return self.send_json(400, {'error': 'foreground turn did not finish'})
             words = []
             for w in fill(text, ctx).split(" "):
                 m = re.fullmatch(r"(.+)\*(\d+)", w)
@@ -350,6 +356,7 @@ def main():
     ap.add_argument("--port", type=int, default=8900)
     a = ap.parse_args()
     srv = Server((a.host, a.port), Handler)
+    srv.foreground_done = threading.Event()
     print(srv.server_port, flush=True)
     srv.serve_forever()
 

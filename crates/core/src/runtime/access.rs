@@ -3,7 +3,7 @@ mod accounts;
 use super::pods::Changed;
 use crate::{UserScope, db::Db};
 pub(crate) use accounts::begin_credential_edit;
-pub(super) use accounts::clear;
+pub(super) use accounts::{clear, scope as account_scope};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use sqlx::AnyConnection;
@@ -122,12 +122,12 @@ fn discover(revision: i64, source_revision: i64, files: &str) -> Result<CapsuleA
         ensure!(name(&tool), "invalid tool name");
         // Do not offer a switch for capabilities a capsule cannot receive.
         if crate::host_features::capsule_callable(&tool) {
-            access.tools.insert(tool, "ask".into());
+            access.tools.insert(tool, "inherit".into());
         }
     }
     for target in req.network {
         ensure!(origin(&target), "invalid network origin");
-        access.network.insert(target, "ask".into());
+        access.network.insert(target, "inherit".into());
     }
     for (aliases, bindings) in
         [(req.environments, &mut access.environments), (req.profiles, &mut access.profiles)]
@@ -171,6 +171,57 @@ fn apply(mut requests: CapsuleAccess, saved: &CapsuleAccess) -> CapsuleAccess {
     requests
 }
 
+/// Owner-facing access stays sparse in storage and explicit on the wire. This
+/// projection is execution-only. A caller's private grants never follow it.
+pub(crate) fn scoped_policy(base: &crate::policy::Policy, a: &CapsuleAccess) -> crate::policy::Policy {
+    use crate::policy::{self, Decision};
+    let mut p = base.clone();
+    p.agent_overrides.clear();
+    p.parent_guards.clear();
+    // Let ordinary dispatch resolve Smart with the real args and MCP route.
+    // Never mask service-specific rules or grant browser effects implicitly.
+    for (name, value) in &a.tools {
+        if value == "allow"
+            && !name.starts_with("mcp__")
+            && !name.starts_with("capsule__")
+            && crate::host_features::capsule_callable(name)
+            && policy::rule(&p, name).is_none()
+        {
+            p.agent_overrides.insert(name.clone(), Decision::Auto);
+        }
+    }
+    p
+}
+
+/// Only project decisions for declared keys. Dispatch still validates aliases,
+/// feature availability, arguments, exact services and the current revision.
+pub(super) fn effective(mut a: CapsuleAccess, p: &crate::policy::Policy) -> CapsuleAccess {
+    use crate::policy::{self, Decision};
+    let p = scoped_policy(p, &a);
+    let resolve = |value: &mut String, name: &str, network: bool| {
+        let d = policy::decide(&p, name, None, false, &serde_json::Value::Null);
+        *value = match (value.as_str(), d) {
+            ("deny", _) | (_, Decision::Deny) => "deny",
+            ("ask", _) => "ask",
+            ("allow", _) if network && policy::rule(&p, name).is_none() => "allow",
+            ("allow" | "inherit", Decision::Auto) => "allow",
+            ("allow" | "inherit", Decision::Ask) => "ask",
+            _ => "deny",
+        }
+        .into();
+    };
+    for (name, value) in &mut a.tools {
+        resolve(value, name, false);
+    }
+    for (origin, value) in &mut a.network {
+        resolve(value, network_tool(origin), true);
+    }
+    a
+}
+pub(super) fn network_tool(origin: &str) -> &'static str {
+    if origin.starts_with("tcp://") || origin.starts_with("tls://") { "net" } else { "fetch" }
+}
+
 pub(crate) fn key(id: &str) -> String {
     format!("capsule_access:{id}")
 }
@@ -195,17 +246,27 @@ async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<AccessS
     .await?;
     // Opaque CAS token, exactly representable in JavaScript. The persisted
     // revision is the policy counter at the last owner write, never client input.
+    let revision = stamp(&epoch, source, &raw)?;
+    Ok(AccessSnapshot { revision, source_revision: source, files, saved: raw })
+}
+
+fn stamp(epoch: &str, source: i64, raw: &Option<String>) -> Result<i64> {
     let digest = super::script_digest(&serde_json::json!([epoch, source, raw]));
-    Ok(AccessSnapshot {
-        revision: i64::from_str_radix(&digest[..13], 16)?,
-        source_revision: source,
-        files,
-        saved: raw,
-    })
+    Ok(i64::from_str_radix(&digest[..13], 16)?)
+}
+// Revalidate the pinned owner, source incarnation and grant without loading
+// megabytes of capsule source on every stream read.
+pub(crate) async fn check_stamp(db: &Db, id: &str, expected: i64, generation: Option<i64>) -> Result<()> {
+    let _guard = read_for_validation(db.owner).await;
+    let row:Option<(String,i64,i64,Option<String>)>=sqlx::query_as("SELECT p.epoch,p.revision,p.generation,s.value FROM capsule_projects p LEFT JOIN settings s ON s.owner_id=p.owner_id AND s.key=$3 WHERE p.owner_id=$1 AND p.id=$2")
+        .bind(db.owner.to_string()).bind(id).bind(key(id)).fetch_optional(&db.pool).await?;
+    let Some((epoch, source, current, raw)) = row else { return Err(Changed.into()) };
+    ensure!(generation.is_none_or(|v| v == current) && stamp(&epoch, source, &raw)? == expected, Changed);
+    Ok(())
 }
 
 pub(crate) async fn load_db(db: &Db, id: &str) -> Result<CapsuleAccess> {
-    let _guard = accounts::edits(db.owner).read_owned().await;
+    let _guard = read_for_validation(db.owner).await;
     let mut conn = db.pool.acquire().await?;
     let AccessSnapshot { revision, source_revision, files, saved } =
         read(&mut conn, &db.owner.to_string(), id).await?;
@@ -216,9 +277,56 @@ pub(crate) async fn load_db(db: &Db, id: &str) -> Result<CapsuleAccess> {
     }
 }
 
+// Tokio RwLock queues readers behind waiting writers. A final policy check
+// may reenter both check_stamp and load_db while a credential read is held.
+// Limit reuse to that future and owner; never propagate it to spawned tasks.
+tokio::task_local! {static VALIDATING:uuid::Uuid;}
+async fn read_for_validation(owner: uuid::Uuid) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+    if VALIDATING.try_with(|held| *held == owner).unwrap_or(false) {
+        return None;
+    }
+    Some(accounts::edits(owner).read_owned().await)
+}
+pub(super) struct CredentialUse {
+    owner: uuid::Uuid,
+    _guard: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+impl CredentialUse {
+    pub(super) async fn validate<F: std::future::Future>(&self, check: F) -> F::Output {
+        VALIDATING.scope(self.owner, check).await
+    }
+}
 // Hold from the last policy check through the Vault call, never across Ask.
-pub(super) async fn credential_use(app: &UserScope) -> tokio::sync::OwnedRwLockReadGuard<()> {
-    accounts::edits(app.store.db.owner).read_owned().await
+pub(super) async fn credential_use(app: &UserScope) -> CredentialUse {
+    let owner = app.store.db.owner;
+    CredentialUse { owner, _guard: accounts::edits(owner).read_owned().await }
+}
+
+#[tokio::test]
+async fn queued_edit_does_not_deadlock_nested_validation() -> Result<()> {
+    use std::time::Duration;
+    let test = crate::test_app::TestApp::new().await?;
+    let app = &test.app;
+    app.runtime.create_automation("locktest", "test").await?;
+    let revision = load(app, "locktest").await?.revision;
+    let guard = credential_use(app).await;
+    let mut writer = Box::pin(accounts::edits(app.store.db.owner).write_owned());
+    assert!(futures::poll!(&mut writer).is_pending());
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        guard.validate(async {
+            let db = &app.store.db;
+            assert!(read_for_validation(uuid::Uuid::new_v4()).await.is_some());
+            assert_eq!(load_db(db, "locktest").await?.revision, revision);
+            check_stamp(db, "locktest", revision, None).await
+        }),
+    )
+    .await??;
+    assert!(futures::poll!(&mut writer).is_pending());
+    assert!(futures::poll!(Box::pin(read_for_validation(app.store.db.owner))).is_pending());
+    drop(guard);
+    let _writer = tokio::time::timeout(Duration::from_secs(3), writer).await?;
+    Ok(())
 }
 
 pub(crate) async fn load(app: &UserScope, id: &str) -> Result<CapsuleAccess> {
@@ -227,7 +335,11 @@ pub(crate) async fn load(app: &UserScope, id: &str) -> Result<CapsuleAccess> {
 
 async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &CapsuleAccess) -> Result<()> {
     // Only the wire needs the source version. Older readers reject unknown fields.
-    let mut policy = serde_json::to_value(access)?;
+    // Inheritance is absence, never a persisted snapshot of the global decision.
+    let mut overrides = access.clone();
+    overrides.tools.retain(|_, v| v != "inherit");
+    overrides.network.retain(|_, v| v != "inherit");
+    let mut policy = serde_json::to_value(overrides)?;
     policy.as_object_mut().expect("CapsuleAccess is an object").remove("source_revision");
     sqlx::query(
         "INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3)
@@ -292,7 +404,15 @@ async fn validate_bindings(app: &UserScope, access: &CapsuleAccess) -> Result<()
     Ok(())
 }
 
-pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -> Result<CapsuleAccess> {
+pub(crate) async fn save(app: &UserScope, id: &str, change: CapsuleAccess) -> Result<CapsuleAccess> {
+    save_checked(app, id, change, None).await
+}
+pub(super) async fn save_checked(
+    app: &UserScope,
+    id: &str,
+    mut change: CapsuleAccess,
+    expected: Option<u64>,
+) -> Result<CapsuleAccess> {
     let db = &app.store.db;
     let owner = db.owner.to_string();
     let _guard = accounts::edits(db.owner).write_owned().await;
@@ -311,7 +431,9 @@ pub(crate) async fn save(app: &UserScope, id: &str, mut change: CapsuleAccess) -
     ensure!(apply(requests, &change) == change, "invalid capsule access");
     let old: CapsuleAccess = saved.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
     accounts::switch(&mut tx, &owner, id, &old, &change).await?;
-    change.revision = db.bump_policy(&mut tx).await?.try_into()?;
+    let revision = db.bump_policy(&mut tx).await?;
+    ensure!(expected.is_none_or(|v| v.checked_add(1) == Some(revision)), Changed);
+    change.revision = revision.try_into()?;
     write(&mut tx, &owner, id, &change).await?;
     change.revision = read(&mut tx, &owner, id).await?.revision;
     tx.commit().await?;
@@ -331,7 +453,7 @@ mod tests {
             "tools":{"read":{"fetch":[{"url":"http://10.0.0.1:80/data?q=1"}]}}});
         let a = discover(1, 1, &json!({"capsule.json":manifest.to_string()}).to_string())?;
         for key in ["http://localhost:8000", "https://[::1]:9443", "http://10.0.0.1"] {
-            assert_eq!(a.network[key], "ask");
+            assert_eq!(a.network[key], "inherit");
         }
         for bad in ["http://host/", "http://host:80", "http://host?x", "http://*.local", "http://user@host"] {
             assert!(!origin(bad), "{bad}");
@@ -375,7 +497,7 @@ mod tests {
         let access = apply(parse(&[first, second], hints.clone())?, &old);
         assert_eq!(access.credentials["api"].id, Some(id));
         assert_eq!(access.credentials["api"].bound_origins, [first]);
-        assert_eq!(access.network[second], "ask");
+        assert_eq!(access.network[second], "inherit");
         let removed = apply(fresh, &access);
         let restored = apply(parse(&[first], json!({"title":"New","kind":"api_token"}))?, &removed);
         assert_eq!(restored.credentials["api"].id, Some(id));
@@ -408,11 +530,11 @@ mod tests {
         let search = parse(
             json!({"permissions":{"profiles":["personal"],"tools":["ask_user","request_credential"]},"tools":{"search":{"calls":["browser_snapshot","browser_enter_code","browser_dialog","browser_request_help"]}}}),
         )?;
-        assert_eq!(search.tools, BTreeMap::from([("browser_snapshot".into(), "ask".into())]));
+        assert_eq!(search.tools, BTreeMap::from([("browser_snapshot".into(), "inherit".into())]));
         assert_eq!(search.profiles["personal"], None);
-        assert!(a.tools.values().all(|v| v == "ask"));
-        assert_eq!(a.network["https://api.example"], "ask");
-        assert_eq!(a.network["tls://mail.example:993"], "ask");
+        assert!(a.tools.values().all(|v| v == "inherit"));
+        assert_eq!(a.network["https://api.example"], "inherit");
+        assert_eq!(a.network["tls://mail.example:993"], "inherit");
         assert_eq!(a.credentials["mail"].id, None);
         assert_eq!(a.environments["work"], None);
         assert_eq!(a.profiles["web"], None);
@@ -503,6 +625,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inheritance_is_sparse_live_and_revocable() -> Result<()> {
+        use crate::policy::{Decision, Mode, Policy};
+        let test = crate::test_app::TestApp::new().await?;
+        let app = &test.app;
+        app.runtime.create_automation("demo", "first").await?;
+        let site = "https://feed.test";
+        let manifest = json!({"tools":{},"permissions":{"tools":["file_read","env_exec"],"network":[site,"tls://mail.test:993"]}});
+        app.runtime
+            .manage(
+                "capsule_write",
+                &json!({"capsule":"demo","path":"capsule.json","content":manifest.to_string()}),
+            )
+            .await?;
+        let mut a = load(app, "demo").await?;
+        assert_eq!(a.network[site], "inherit");
+        a.tools.insert("env_exec".into(), "ask".into());
+        a.network.insert(site.into(), "deny".into());
+        let mut a = save(app, "demo", a).await?;
+        let mut p = Policy::default();
+        assert_eq!(effective(a.clone(), &p).network[site], "deny");
+        a.network.insert(site.into(), "inherit".into());
+        let a = save(app, "demo", a).await?;
+        let db = &app.store.db;
+        let raw: String = sqlx::query_scalar("SELECT value FROM settings WHERE owner_id=$1 AND key=$2")
+            .bind(db.owner.to_string())
+            .bind(key("demo"))
+            .fetch_one(&db.pool)
+            .await?;
+        let stored: CapsuleAccess = serde_json::from_str(&raw)?;
+        assert!(stored.network.is_empty());
+        assert_eq!(stored.tools.len(), 1);
+        assert_eq!(stored.tools["env_exec"], "ask");
+        p.agent_overrides.insert("fetch".into(), Decision::Deny);
+        let live = effective(a.clone(), &p);
+        assert_eq!(live.network[site], "allow");
+        assert_eq!(live.tools["env_exec"], "ask");
+        assert!(!live.tools.contains_key("env_list"));
+        p.mode = Mode::Smart;
+        assert_eq!(effective(a.clone(), &p).network[site], "ask");
+        p.mode = Mode::Auto;
+        p.rules.insert("fetch".into(), Decision::Deny);
+        let mut explicit = a.clone();
+        explicit.network.insert(site.into(), "allow".into());
+        assert_eq!(effective(explicit, &p).network[site], "deny");
+        crate::policy::restrict(&mut p, &BTreeMap::from([("net".into(), Decision::Deny)]));
+        assert_eq!(effective(a.clone(), &p).network["tls://mail.test:993"], "deny");
+        assert_eq!(load(app, "demo").await?, a);
+        Ok(())
+    }
+    #[tokio::test]
     async fn owner_only_cas_and_pruning() -> Result<()> {
         let fixture = crate::test_app::TestApp::new().await?;
         let app = &fixture.app;
@@ -533,11 +705,11 @@ mod tests {
         r.manage("capsule_write", &edit(&["env_list", "env_exec"])).await?;
         let updated = load(app, "demo").await?;
         assert_eq!(updated.tools["env_list"], "allow");
-        assert_eq!(updated.tools["env_exec"], "ask");
+        assert_eq!(updated.tools["env_exec"], "inherit");
         assert!(save(app, "demo", saved).await.unwrap_err().is::<Changed>());
         r.manage("capsule_write", &edit(&[])).await?;
         r.manage("capsule_write", &edit(&["env_list"])).await?;
-        assert_eq!(load(app, "demo").await?.tools["env_list"], "ask");
+        assert_eq!(load(app, "demo").await?.tools["env_list"], "inherit");
         r.remove_capsule("demo", false).await?;
         r.create_automation("demo", "second").await?;
         r.manage("capsule_write", &edit(&["env_list", "env_exec"])).await?;

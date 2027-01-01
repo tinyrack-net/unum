@@ -29,7 +29,7 @@ abstract interface class LocalBackend {
 
 /// A server address plus, once signed in, a session token.
 class CoreConfig {
-  const CoreConfig({required this.baseUrl, this.token, this.local = false, this.backend, this.chatObserver})
+  const CoreConfig({required this.baseUrl, this.token, this.backend, this.chatObserver})
     : connectClient = null;
 
   /// In-memory only. The authenticated transport owner supplies and closes the
@@ -39,13 +39,11 @@ class CoreConfig {
     : connectClient = client,
       baseUrl = connectOrigin.origin,
       token = null,
-      local = false,
       backend = null;
 
   final ConnectReadClient? connectClient;
   final ChatObserver? chatObserver;
   final LocalBackend? backend;
-  final bool local;
 
   /// e.g. `http://127.0.0.1:7000`
   final String baseUrl;
@@ -53,7 +51,7 @@ class CoreConfig {
 
   CoreConfig withToken(String? token) {
     if (connectClient != null) throw StateError('Connect does not use direct sessions');
-    return CoreConfig(baseUrl: baseUrl, token: token, local: local, backend: backend);
+    return CoreConfig(baseUrl: baseUrl, token: token, backend: backend);
   }
 
   Uri http(String path) {
@@ -426,6 +424,51 @@ class OnlineDevice {
   final String name;
   final String appVersion;
   final String? updateState;
+}
+
+typedef ResourceSetting = ({String key, int value, int defaultValue, int min, int max, String unit});
+typedef ResourceLimit = ({String key, String group, String kind, String value, String reason});
+typedef ResourceEvent = ({String id, String code, DateTime at, int? actual, int? limit, String? unit});
+
+class AdminResources {
+  AdminResources.fromJson(Map<String, dynamic> json)
+    : revision = json['revision'] as int,
+      settings = [
+        for (final row in (json['settings'] as List).cast<Map<String, dynamic>>())
+          (
+            key: row['key'] as String,
+            value: row['value'] as int,
+            defaultValue: row['defaultValue'] as int,
+            min: row['min'] as int,
+            max: row['max'] as int,
+            unit: row['unit'] as String,
+          ),
+      ],
+      catalog = [
+        for (final row in (json['catalog'] as List? ?? const []).cast<Map<String, dynamic>>())
+          (
+            key: row['key'] as String,
+            group: row['group'] as String,
+            kind: row['kind'] as String,
+            value: row['value'] as String,
+            reason: row['reason'] as String,
+          ),
+      ],
+      recent = [
+        for (final row in (json['recent'] as List).cast<Map<String, dynamic>>())
+          (
+            id: row['id'] as String,
+            code: row['code'] as String,
+            at: DateTime.fromMillisecondsSinceEpoch(row['at'] as int),
+            actual: row['actual'] as int?,
+            limit: row['limit'] as int?,
+            unit: row['unit'] as String?,
+          ),
+      ];
+  final int revision;
+  final List<ResourceSetting> settings;
+  final List<ResourceLimit> catalog;
+  final List<ResourceEvent> recent;
 }
 
 enum AccountRole { admin, user }
@@ -805,7 +848,7 @@ class PolicyTool {
 String serviceToolKey(String prefix, String name) =>
     '$prefix${utf8.encode(name).map((v) => v.toRadixString(16).padLeft(2, '0')).join()}';
 
-enum ApprovalScope { once, chat, service, capsule }
+enum ApprovalScope { once, chat, service, tool, capsule }
 
 // ---------------------------------------------------------------------------
 // REST client
@@ -1459,14 +1502,24 @@ class PodResponse {
 }
 
 class PodHttpOutput {
-  const PodHttpOutput(this.revision, this.generation, this.response);
+  const PodHttpOutput(this.revision, this.generation, this.response, {this.stream});
+  final String? stream;
   final int revision, generation;
   final PodResponse response;
+  static String? _streamId(Object? value) {
+    if (value == null) return null;
+    if (value is String && RegExp(r'^[\da-fA-F]{8}(-[\da-fA-F]{4}){3}-[\da-fA-F]{12}$').hasMatch(value)) {
+      return value;
+    }
+    throw const FormatException('Invalid capsule stream ID');
+  }
+
   factory PodHttpOutput.fromJson(Object? json) => switch (json) {
     {'revision': int revision, 'generation': int generation, 'response': final response} => PodHttpOutput(
       revision,
       generation,
       PodResponse.fromJson(response),
+      stream: _streamId(json['stream']),
     ),
     _ => throw const FormatException('Invalid capsule HTTP result'),
   };
@@ -1548,7 +1601,7 @@ class BrowserTab {
   String get label => '$profileName · $tab';
 }
 
-enum CapsuleDecision { allow, ask, deny }
+enum CapsuleDecision { inherit, allow, ask, deny }
 
 class CapsuleCredential {
   CapsuleCredential.fromJson(Map<String, dynamic> json)
@@ -1779,6 +1832,21 @@ class CoreApi {
       body: jsonEncode({'email': email, 'display_name': displayName}),
     ),
   );
+  Future<AdminResources> adminResources() async => AdminResources.fromJson(
+    await _json(_metadata(config.http('/api/admin/resources'))) as Map<String, dynamic>,
+  );
+
+  Future<AdminResources> updateAdminResources(int revision, Map<String, int> values) async =>
+      AdminResources.fromJson(
+        await _json(
+          _http.put(
+            config.http('/api/admin/resources'),
+            headers: _headers,
+            body: jsonEncode({'revision': revision, 'values': values}),
+          ),
+        ) as Map<String, dynamic>,
+      );
+
   Future<List<AccountInfo>> users() async {
     final body = await _json(_metadata(config.http('/api/admin/users')));
     return (body as List).cast<Map<String, dynamic>>().map(AccountInfo.fromJson).toList();
@@ -2705,12 +2773,39 @@ class CoreApi {
       _http.post(
         config.http('/api/capsules/${Uri.encodeComponent(id)}/${browser ? 'browser' : 'http'}'),
         headers: _headers,
-        body: jsonEncode({'revision': revision, 'generation': generation, 'request': request.toJson()}),
+        body: jsonEncode({
+          'revision': revision,
+          'generation': generation,
+          'request': request.toJson(),
+          if (browser) 'stream': true,
+        }),
       ),
       readOnly: request.method == 'GET',
       limit: viewLimit,
     );
     return PodHttpOutput.fromJson(data);
+  }
+
+  Future<({bool done, String chunk})> podBrowserStream(
+    String id, {
+    required String stream,
+    required int revision,
+    required int part,
+    required bool cancel,
+  }) async {
+    final data = await _json(
+      _http.post(
+        config.http('/api/capsules/${Uri.encodeComponent(id)}/browser/stream'),
+        headers: _headers,
+        body: jsonEncode({'stream': stream, 'revision': revision, 'part': part, 'cancel': cancel}),
+      ),
+      readOnly: true,
+      limit: viewLimit,
+    );
+    return switch (data) {
+      {'done': bool done, 'chunk': String chunk} => (done: done, chunk: chunk),
+      _ => throw const FormatException('Invalid capsule stream response'),
+    };
   }
 
   Future<PodView> runPod(
@@ -3782,6 +3877,15 @@ sealed class AgentRequest {
       summary: j['summary'] as String,
       rememberChat: j['remember_chat'] == true,
       rememberService: j['remember_service'] == true,
+      rememberTool: j['remember_tool'] == true,
+      subject: switch (j['subject']) {
+        {'kind': 'agent', 'id': final String id, 'name': final String name} => ApprovalSubject(
+          id,
+          agentName: name,
+        ),
+        {'kind': 'capsule', 'id': final String id} => ApprovalSubject(id),
+        _ => null,
+      },
       action: j['action'] as String?,
     ),
     'choice' => ChoiceRequest(
@@ -3855,6 +3959,12 @@ sealed class AgentRequest {
   };
 }
 
+class ApprovalSubject {
+  const ApprovalSubject(this.id, {this.agentName});
+  final String id;
+  final String? agentName;
+}
+
 class ApprovalRequest extends AgentRequest {
   const ApprovalRequest({
     required this.tool,
@@ -3862,9 +3972,12 @@ class ApprovalRequest extends AgentRequest {
     required this.summary,
     this.rememberChat = false,
     this.rememberService = false,
+    this.rememberTool = false,
+    this.subject,
     this.action,
   });
-  final bool rememberChat, rememberService;
+  final bool rememberChat, rememberService, rememberTool;
+  final ApprovalSubject? subject;
   final String? action;
   final String tool;
   final Object? arguments;
@@ -4693,6 +4806,7 @@ class ChatConnection {
       ApprovalScope.capsule => 'approve_capsule',
       ApprovalScope.chat => 'approve_chat',
       ApprovalScope.service => 'approve_service',
+      ApprovalScope.tool => 'approve_tool',
     },
   });
   void deny(String request) => _respond(request, {'type': 'deny'});

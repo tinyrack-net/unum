@@ -69,7 +69,12 @@ async def click(page: Page, name: str, role: str = "button", exact: bool = False
     else:
         target = sem(page).get_by_role(role, name=re.compile("^" + re.escape(name) + r"\b")).first
     try:
-        await target.click(timeout=5000)
+        if name == 'Back':
+            await sem(page).get_by_role(role, name=name, exact=True).last.click(timeout=5000)
+        elif name == 'Settings':
+            await target.evaluate('e => e.click()', timeout=5000)
+        else:
+            await target.click(timeout=5000)
     except Exception:
         print(f"--- could not click {role} {name!r}; semantics tree:")
         print(await sem(page).aria_snapshot())
@@ -115,7 +120,9 @@ async def pointer_states(page: Page, group):
     # Include the preceding user bubble: a transcript-wide SelectionArea
     # can select it even when the dragged header itself is not selectable.
     above = dict(clip, y=0, height=clip["y"])
-    before = await page.screenshot(clip=above)
+    await page.mouse.move(1, 1)
+    await page.wait_for_timeout(200)
+    before = await page.screenshot(clip=above, path=OUT / "08-before.png")
     await capture("rest")
     await group.hover(timeout=3000)
     await page.wait_for_timeout(200)  # hover fill animation
@@ -131,7 +138,7 @@ async def pointer_states(page: Page, group):
         await page.mouse.up()
     await page.wait_for_timeout(200)
     await capture("exit")
-    if await page.screenshot(clip=above) != before:
+    if await page.screenshot(clip=above, path=OUT / "08-after.png") != before:
         problems.append("Dragging a summary changed the preceding message")
     fills = [frame.getpixel((frame.width // 2, frame.height // 2)) for frame in frames]
     if frames[0].tobytes() != frames[3].tobytes():
@@ -182,6 +189,12 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
         problems.append(f'{path.name}: missing access toggle group')
         return
     bottom = next((y for y in range(top, frame.height) if not filled(y)), frame.height)
+    if skills:
+        # The first switch now belongs to the first skill in the same surface.
+        rules = check_group_rules(path, frame, left, right, top, 2)
+        if not rules:
+            return
+        surface_end, bottom = bottom, rules[0]
     ink = frame.point(lambda v: 255 if (v > 120 if scheme == 'dark' else v < 160) else 0)
     starts = []
     previous = -1
@@ -198,10 +211,8 @@ def check_settings_alignment(path: pathlib.Path, size: str, scheme: str, skills:
     if not skills:
         return
     # Skill names align with the permission row. Each rule spans the entire surface.
-    start, end = left, right
     label = left + 16
-    rules = check_group_rules(path, frame, start, end, bottom, 2)
-    for y, stop in zip(rules, rules[1:]):
+    for y, stop in zip(rules, rules[1:] + [surface_end]):
         bounds = ink.crop((label - 8, y + 1, center, stop)).getbbox()
         if not bounds or abs(bounds[0] - 8) > 1:
             problems.append(f'{path.name}: label left its text column below y={y}')
@@ -240,15 +251,28 @@ async def shot(page: Page, name: str):
     print("captured", name)
 
 
+async def open_lower_category(page: Page, label: str):
+    # A viewport change resets the rail. Activate the semantic action rather
+    # than clicking drifting screen coordinates during the scroll animation.
+    await page.mouse.move(120, 640)
+    await page.mouse.wheel(0, 1400)
+    await sem(page).get_by_role("button", name=label, exact=True).click(trial=True, timeout=5000)
+    await sem(page).get_by_role("button", name=label, exact=True).evaluate("e => e.click()", timeout=5000)
+    await sem(page).get_by_role("heading", name=label).wait_for(timeout=5000)
+
+
 async def settings_extra(page: Page):
     """Additional settings routes, including the gated developer page."""
     await click(page, "Settings")
-    for label, slug in [("Agents", "agents"), ("Skills", "skills"),
+    for label, slug in [("Agents & instructions", "agents"), ("Chat", "chat"), ("Skills", "skills"),
                         ("MCP services", "mcp"),
                         ("Files", "files"), ("This device", "this-device"), ("About", "about")]:
-        await click(page, label, exact=True)
+        if slug == "about":
+            await open_lower_category(page, label)
+        else:
+            await click(page, label, exact=True)
         await shot(page, f"11c-settings-{slug}")
-        if slug == "this-device":
+        if slug == "chat":
             toggle = sem(page).get_by_role("switch", name="Group tool calls", exact=True)
             await toggle.wait_for(timeout=3000)
             assert await toggle.get_attribute("aria-checked") == "true"
@@ -278,7 +302,7 @@ async def settings_extra(page: Page):
             await click(page, "Discard", exact=True)
     for _ in range(5):
         await click(page, "Unum version")
-    await click(page, "Developer options", exact=True)
+    await open_lower_category(page, "Developer options")
     await shot(page, "12g-settings-developer")
 
 
@@ -309,7 +333,7 @@ async def capsule_project(page):
 async def settings_part(page: Page):
     """Settings, drawer and sign-out screens."""
     await click(page, "Settings")
-    await page.wait_for_timeout(1500)
+    await click(page, "Language model", exact=True)
     await shot(page, "10-settings-model")
     await click(page, "Add provider", exact=True)
     # Opening width determines the route; resizing a live form preserves it.
@@ -317,9 +341,9 @@ async def settings_part(page: Page):
         await page.emulate_media(color_scheme=scheme)
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10c-provider-add-desktop-{scheme}.png")
-    await click(page, "Cancel", exact=True)
+    await click(page, "Back", exact=True)
     await click(page, "Server")
-    await click(page, "Load models")
+    await click(page, "Choose a model")
     await page.wait_for_timeout(800)
     # Exercise the same provider editor from the phone settings route below.
     for scheme in ("dark", "light"):
@@ -327,7 +351,7 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(300)
         await page.screenshot(path=OUT / f"10b-settings-model-picker-desktop-{scheme}.png")
     await page.emulate_media(color_scheme="dark")
-    await click(page, "Cancel", exact=True)
+    await click(page, "Back", exact=True)
     await click(page, "Environments")
     await page.wait_for_timeout(1500)
     await shot(page, "11-settings-environments")
@@ -335,7 +359,8 @@ async def settings_part(page: Page):
     await shot(page, "11b-env-add")
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(500)
-    await click(page, "Back", exact=True)
+    await click(page, "Back", exact=True)  # pairing → Environments
+    await click(page, "Back", exact=True)  # Settings → main sidebar
     await click(page, "Capsules", exact=True)
     await shot(page, "12-settings-capsules")
     if PART == 'settings':
@@ -406,7 +431,7 @@ async def settings_part(page: Page):
         await page.wait_for_timeout(350)
         await page.screenshot(path=OUT / f"10d-provider-phone-{scheme}.png")
     await click(page, "Server")
-    await click(page, "Load models")
+    await click(page, "Choose a model")
     await page.wait_for_timeout(400)
     for scheme in ("dark", "light"):
         await page.emulate_media(color_scheme=scheme)
@@ -432,6 +457,7 @@ async def settings_part(page: Page):
     await page.wait_for_timeout(500)
     await page.set_viewport_size({"width": 1280, "height": 800})
 
+    await sem(page).get_by_role("button", name="Toggle sidebar").wait_for(timeout=5000)
     await click(page, "Settings")
     await click(page, "Account")
     await click(page, "Sign out", exact=True)
@@ -535,13 +561,17 @@ async def main():
             await page.keyboard.press("ControlOrMeta+a")
             await page.keyboard.type(go)
             await type_into(page, 2, 'mock-go-key')
-            count = await fields.count()
-            await sem(page).get_by_role("button", name=re.compile("^Secret headers")).last.click(timeout=5000)
+            await sem(page).get_by_role("button", name=re.compile(r"^Header\b"), expanded=False).last.click(timeout=5000)
             await page.wait_for_timeout(400)
             await sem(page).get_by_role('button', name='Add header', exact=True).last.click(timeout=5000)
-            await fields.nth(count+1).wait_for(timeout=5000)
-            await type_into(page, count, 'X-Test-Client')
-            await type_into(page, count+1, 'mock-go-header')
+            await sem(page).get_by_role('button', name='Header 2', exact=True).wait_for(timeout=5000)
+            await fields.nth(5).click(timeout=5000)
+            await page.keyboard.type('X-Test-Client')
+            await sem(page).get_by_role('button', name='Insert', exact=True).last.click(timeout=5000)
+            await click(page, 'Add secret')
+            await sem(page).get_by_role('textbox', name=re.compile('^Secret')).last.click(timeout=5000)
+            await page.keyboard.type('mock-go-header')
+            await click(page, 'Insert', exact=True)
             await shot(page, "03b-setup-provider")
             async with page.expect_response(lambda r: r.url.endswith('/api/llm/connections/check'), timeout=8000) as loading:
                 await click(page, 'Connect', exact=True)
@@ -589,19 +619,23 @@ async def main():
             summary = sem(page).get_by_role("button", name="Thought process").first
             await summary.wait_for(timeout=3000)
             await page.screenshot(path=OUT / "07-chat-running-desktop-dark.png")
+            await sem(page).get_by_role("button", name="Regenerate answer").wait_for(timeout=5000)
+            group = sem(page).get_by_role("button", name="Tool calls: 2, Done", exact=True)
+            await group.click(timeout=5000)
+            await sem(page).get_by_role("button", name="List environments, Done", exact=True).wait_for(timeout=3000)
             await summary.click(timeout=3000)
-            await sem(page).get_by_role("button", name="Thought process, Hide").wait_for(timeout=3000)
+            await sem(page).get_by_role("button", name="Thought process", expanded=True).wait_for(timeout=3000)
             await sem(page).get_by_text("Check the workspace first.").or_(
                 sem(page).get_by_label("Check the workspace first.")
             ).first.wait_for(timeout=3000)
             await page.screenshot(path=OUT / "07b-summary-open.png")
             await summary.click(timeout=3000)
-            await sem(page).get_by_role("button", name="2 actions · Run a workspace command, Done", exact=True).wait_for(timeout=5000)
+            await sem(page).get_by_role("button", name="Thought process", expanded=False).wait_for(timeout=3000)
+            await group.click(timeout=3000)
             # Check pointer states before resizing. Flutter web keeps a stale
             # semantics scroll offset when a list stops scrolling after a
             # resize, so hit targets drift from the painted rows.
-            group = sem(page).get_by_role("button", name="2 actions · Run a workspace command, Done", exact=True)
-            await group.wait_for(timeout=3000)
+            await summary.wait_for(state="hidden", timeout=3000)
             await sem(page).get_by_role('button', name='Branch from here').wait_for(timeout=3000)
             await sem(page).get_by_role('button', name='Regenerate answer').wait_for(timeout=3000)
             await pointer_states(page, group)
@@ -611,7 +645,7 @@ async def main():
             await group.wait_for(timeout=3000)
             await group.click(timeout=3000)
             await shot(page, "08b-chat-steps")
-            tool = sem(page).get_by_role("button", name=re.compile("^Run a workspace command")).first
+            tool = sem(page).get_by_role("button", name="Run command, uname -a, Done", exact=True).first
             await tool.click(timeout=3000)
             await shot(page, "09-chat-tool-open")
             await group.click(timeout=3000)

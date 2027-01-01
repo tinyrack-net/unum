@@ -1,4 +1,4 @@
-//! An in-memory application for unit tests. No sockets, provider or browser are contacted.
+//! Synthetic application backed by isolated PostgreSQL test databases.
 use crate::{App, Args, PRIMARY, UserScope, browser::Browsers};
 use anyhow::Result;
 use clap::Parser;
@@ -14,30 +14,29 @@ pub(crate) struct TestApp {
 pub(crate) fn browsers(url: Option<String>, vault: vault::BrowserVault) -> Browsers {
     use crate::browser::Mode;
     let mode = if url.is_some() { Mode::Cdp } else { Mode::Disabled };
-    Browsers::from_config(Some(mode), false, url, vault, Duration::from_secs(600))
+    Browsers::from_config(Some(mode), url, vault, Duration::from_secs(600))
 }
 
 impl TestApp {
     pub(crate) async fn new() -> Result<Self> {
-        Self::open("sqlite::memory:", None).await
+        Self::open(&unum_test_db::fresh().await?, None).await
     }
 
     pub(crate) async fn open(database: &str, cdp: Option<String>) -> Result<Self> {
-        Self::build(tempfile::tempdir()?, database, cdp, None).await
+        Box::pin(Self::build(tempfile::tempdir()?, database, cdp, None)).await
     }
 
-    /// A file, as in production. An in-memory database is lost with its only
-    /// connection, which the pool may replace after a query is cancelled.
+    /// Give tests a stable identity across pool replacement and cancellation.
     pub(crate) async fn on_disk(cdp: Option<String>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let database = unum_proto::sqlite::url(&dir.path().join("core.db"));
-        Self::build(dir, &database, cdp, None).await
+        let database = unum_test_db::for_path(&dir.path().join("core.db")).await?;
+        Box::pin(Self::build(dir, &database, cdp, None)).await
     }
 
     pub(crate) async fn external_setup(port: u16) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let database = unum_proto::sqlite::url(&dir.path().join("core.db"));
-        Self::build(dir, &database, None, Some(port)).await
+        let database = unum_test_db::for_path(&dir.path().join("core.db")).await?;
+        Box::pin(Self::build(dir, &database, None, Some(port))).await
     }
 
     async fn build(

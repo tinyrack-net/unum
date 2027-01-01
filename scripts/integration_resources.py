@@ -30,7 +30,7 @@ SUITE_RESOURCES = {
     'desktop-windows': CHAT,
     'desktop-linux': CHAT,
     'queue': CHAT,
-    'vault': Resources(native_module=True),
+    'vault': Resources(native_module=True, module=True),
     'mcp-refresh': Resources(mcp_ttl=2),
     'browser': Resources(browser=True, module=True, test_site=True),
     'e2e': Resources(mock_llm=True, mcp_ttl=3600, test_site=True, browser=True, envd=True,
@@ -42,7 +42,7 @@ SUITE_RESOURCES = {
     'ui-turns': WEB_CHAT,
     'ui-history': WEB_CHAT,
     'ui-context': WEB_ENV,
-    'ui-drop': WEB,  # Uses setup defaults but never sends the draft.
+    'ui-drop': WEB_CHAT,  # Setup validates the mock; never sends the draft.
     'ui-files': WEB_CHAT,
     'ui-models': WEB,
     'ui-flows': WEB_CHAT,
@@ -86,7 +86,7 @@ def describe(name: str) -> str:
     for enabled, label in ((spec.browser, 'browser (Chromium/CDP)'), (spec.envd, 'test-envd'),
                            (spec.module, 'test-module'), (spec.mock_llm, 'mock_llm'),
                            (spec.mcp_ttl, 'MCP'), (spec.test_site, 'test_site'),
-                           (spec.native_module, 'native module_check'), (spec.native_envd, 'native envd'),
+                           (spec.native_envd, 'native envd'),
                            (spec.external, 'PostgreSQL + Moto S3')):
         if enabled:
             parts.append(label)

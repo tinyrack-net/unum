@@ -91,7 +91,7 @@ PAGE_SCENES = {
     'environments': 'env.default', 'login': 'auth.login', 'setup': 'auth.setup',
     'connect': 'auth.connect', 'schedules': 'settings.scheduled-tasks',
     'chat-settings': 'settings.chat', 'account-editor': 'settings.account',
-    'permission-editor': 'settings.policy', 'local-server-settings': 'auth.connect',
+    'permission-editor': 'settings.policy',
     'project-dialog': 'env.default', 'settings': 'settings.search',
     'home-shell': 'chat.new', 'sidebar-anchor': 'chat.history',
 }

@@ -268,7 +268,7 @@ mod tests {
 
     async fn setup() -> Result<(Attachments, Uuid, Uuid)> {
         let a = Attachments::new(
-            Db::connect("sqlite::memory:").await?,
+            Db::connect(&unum_test_db::fresh().await?).await?,
             Arc::new(object_store::memory::InMemory::new()),
         );
         let chats = crate::chat::Conversations::load(a.db.clone()).await?;

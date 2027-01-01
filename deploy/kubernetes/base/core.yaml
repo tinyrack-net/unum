@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: core}}
+  template:
+    metadata: {labels: {app: core}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {fsGroup: 65532}
+      containers:
+        - name: core
+          image: unum-server:dev
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom: [{secretRef: {name: unum-core}}]
+          readinessProbe:
+            httpGet: {path: /api/status, port: 7000}
+          env:
+            - {name: BROWSER_CDP_URL, value: 'http://browser:9222'}
+            - {name: HUB_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-hub, key: HUB_DATABASE_URL}}}
+            - {name: VAULT_DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-vault, key: VAULT_DATABASE_URL}}}
+            - {name: VAULT_KEY_FILE, value: /run/keys/master.key}
+            - {name: CAPSULE_DB_KEY_FILE, value: /run/capsule-db/capsule.key}
+            - {name: CORE_FILES_S3_BUCKET, valueFrom: {secretKeyRef: {name: unum-core, key: CORE_FILES_S3_BUCKET}}}
+            # DATABASE_URL must include sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
+            - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: unum-core, key: DATABASE_URL}}}
+          volumeMounts:
+            - {name: key, mountPath: /run/keys, readOnly: true}
+            - {name: capsule-key, mountPath: /run/capsule-db, readOnly: true}
+            - {name: postgres-ca, mountPath: /run/postgres-ca, readOnly: true}
+      volumes:
+        - name: key
+          secret: {secretName: unum-master-key, defaultMode: 0440}
+        - name: capsule-key
+          secret:
+            secretName: unum-capsule-db-key
+            defaultMode: 0440
+            items: [{key: capsule.key, path: capsule.key}]
+        - name: postgres-ca
+          secret:
+            secretName: unum-postgres-ca
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: core}
+spec:
+  selector: {app: core}
+  ports: [{port: 7000}]

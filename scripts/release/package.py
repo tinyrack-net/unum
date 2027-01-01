@@ -1,6 +1,7 @@
 """Build installation bundles for the current commit's published Linux images."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,7 +34,10 @@ def render(directory, images):
     compose = directory / 'compose'
     compose.mkdir()
     shutil.copytree(DEPLOY / 'security', compose / 'security')
-    for filename in ('compose.external.yaml', 'compose.oidc.yaml', 'postgres-init.sql',
+    shutil.copytree(DEPLOY / 'compose-pg', compose / 'compose-pg')
+    broker = 'crates/core/src/runtime/pg_store/broker.sql'
+    shutil.copyfile(ROOT / broker, compose / 'broker.sql')
+    for filename in ('compose.external.yaml', 'compose.s3.yaml', 'compose.oidc.yaml', 'postgres-init.sql',
                      'compose.browser-disabled.yaml', 'compose.browser-external.yaml'):
         shutil.copyfile(DEPLOY / filename, compose / filename)
     template = (DEPLOY / '.env.example').read_text()
@@ -41,9 +45,17 @@ def render(directory, images):
     template = template.replace('=change-me', '=').replace('deploy/', '')
     template = template.replace('UNUM_BIND=0.0.0.0', 'UNUM_BIND=127.0.0.1')
     (compose / '.env.example').write_text(template)
-    for filename in ('init.sh', 'README.md'):
-        shutil.copyfile(ROOT / 'scripts/release/compose' / filename, compose / filename)
+    docs = ROOT / 'scripts/release/compose'
+    shutil.copyfile(docs / 'init.sh', compose / 'init.sh')
+    instructions = (docs / 'README.md').read_text(encoding='utf-8')
+    instructions += (
+        '\nThe bundled PostgreSQL installs `./broker.sql` automatically on first initialization. '
+        'For external PostgreSQL, have the DBA install `./broker.sql` once in `core` '
+        'with stop-on-error before first startup.\n'
+    )
+    (compose / 'README.md').write_text(instructions, encoding='utf-8')
     source = (DEPLOY / 'compose.yaml').read_text()
+    source = source.replace(f'../{broker}:', './broker.sql:')
     source = source[source.index('# Networks:'):].replace('deploy/.env', '.env')
     source = re.sub(r'^    build: .*\n', '', source, flags=re.M)
     for name, ref in images.items():
@@ -52,14 +64,42 @@ def render(directory, images):
 
     kube = directory / 'kubernetes'
     kube.mkdir()
-    for file in (DEPLOY / 'kubernetes').glob('*.yaml'):
+    shutil.copyfile(ROOT / broker, kube / 'broker.sql')
+    shutil.copytree(DEPLOY / 'security', kube / 'security')
+    for file in (DEPLOY / 'kubernetes').rglob('*.yaml'):
         data = file.read_text()
         for name, ref in images.items():
             data = data.replace(f'image: unum-{name}:dev', f'image: {ref}')
-        (kube / file.name).write_text(data)
-    instructions = (DEPLOY / 'kubernetes/README.md').read_text()
-    instructions = instructions[instructions.index('Use a dedicated namespace'):]
-    (kube / 'README.md').write_text('# Unum on Kubernetes\n\n' + instructions.replace('-k deploy/kubernetes', '-k .'))
+        target = kube / file.relative_to(DEPLOY / 'kubernetes')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(data)
+    instructions = (DEPLOY / 'kubernetes/README.md').read_text(encoding='utf-8')
+    instructions = instructions[instructions.index('Use a dedicated namespace'):].replace(' (source tree: `deploy/security/`)', '')
+    instructions = instructions.replace(
+        f'Use the bundled file or `{broker}` from the matching source revision.',
+        'Use `./broker.sql` from this bundle.',
+    )
+    (kube / 'README.md').write_text('# Unum on Kubernetes\n\n' + instructions, encoding='utf-8')
+
+
+def compose_services(directory, *, s3=False, context='default'):
+    # Never interpolate the operator's AWS credentials or Compose overrides.
+    allowed = {'PATH', 'HOME', 'SYSTEMROOT', 'USERPROFILE', 'TEMP', 'TMP', 'PROGRAMFILES',
+               'PROGRAMDATA', 'APPDATA', 'LOCALAPPDATA', 'WINDIR', 'COMSPEC', 'PATHEXT',
+               'HOMEDRIVE', 'HOMEPATH'}
+    env = {k: v for k, v in os.environ.items() if k in allowed}
+    cmd = ['docker', '--context', context, 'compose', '-f', 'compose.yaml']
+    if s3:
+        cmd.extend(['-f', 'compose.s3.yaml'])
+        env.update(CORE_FILES_S3_BUCKET='offline-bucket', AWS_REGION='us-east-1')
+    output = subprocess.check_output(cmd + ['config', '--format', 'json'], cwd=directory, env=env)
+    return json.loads(output)['services']
+
+
+def kustomize(directory):
+    return subprocess.check_output(
+        ['kubectl', '--context', 'offline', 'kustomize', str(directory)], encoding='utf-8',
+    )
 
 
 def verify(directory, images):
@@ -71,18 +111,18 @@ def verify(directory, images):
         env = copy / '.env'
         if env.read_bytes() != (copy / '.env.example').read_bytes() or env.stat().st_mode & 0o077:
             raise ValueError('Expected a private copy of the environment template')
-        config = json.loads(subprocess.check_output([
-            'docker', 'compose', '--profile', 'postgres', 'config', '--format', 'json',
-        ], cwd=copy))
-        services = config['services']
-        refs = {'core': images['server'], 'browser': images['browser']}
-        if any('build' in item for item in services.values()) or any(
-                services[name]['image'] != ref for name, ref in refs.items()):
-            raise ValueError('Compose must use prebuilt images for all Unum services')
-    yaml = subprocess.check_output(['kubectl', '--context', 'offline', 'kustomize',
-                                    str(directory / 'kubernetes')], text=True)
-    if set(re.findall(r'^\s*(?:- )?image: (\S+)', yaml, re.M)) != expected:
-        raise ValueError('Unexpected Kubernetes images')
+        refs = {'core': images['server'], 'browser': images['browser'], 'postgres': 'postgres:18.7'}
+        for s3 in (False, True):
+            services = compose_services(copy, s3=s3)
+            if any('build' in item for item in services.values()) or any(
+                    services[name]['image'] != ref for name, ref in refs.items()):
+                raise ValueError('Compose must use prebuilt images for all Unum services')
+            if bool(services['core']['environment'].get('CORE_FILES_S3_BUCKET')) != s3:
+                raise ValueError('Unexpected Compose object storage')
+    for path in ('kubernetes', 'kubernetes/base', 'kubernetes/overlays/pvc'):
+        yaml = kustomize(directory / path)
+        if set(re.findall(r'^\s*(?:- )?image: (\S+)', yaml, re.M)) != expected:
+            raise ValueError('Unexpected Kubernetes images')
 
 
 def sha256(file):

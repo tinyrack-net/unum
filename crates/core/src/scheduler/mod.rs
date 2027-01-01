@@ -94,13 +94,8 @@ pub async fn list(db: &Db) -> Result<Vec<Task>> {
 pub(super) async fn task_page(db: &Db, request: TaskRequest) -> Result<(Vec<Task>, Option<String>)> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     let TaskRequest { id, q, state, after, limit } = request;
-    let name_match = if db.sqlite {
-        "instr(lower(json_extract(definition,'$.name')), $4)>0"
-    } else {
-        "strpos(lower(definition::jsonb->>'name'), $4)>0"
-    };
     // Bound the candidate set before computing per-task run summaries.
-    let sql = format!(
+    let mut rows = sqlx::query(
         "SELECT t.*, \
         COALESCE((SELECT state FROM scheduled_runs WHERE owner_id=t.owner_id AND task_id=t.id \
                   AND state IN ('queued','running') LIMIT 1), \
@@ -109,11 +104,10 @@ pub(super) async fn task_page(db: &Db, request: TaskRequest) -> Result<(Vec<Task
         (SELECT count(*) FROM scheduled_runs WHERE owner_id=t.owner_id AND task_id=t.id AND unread=1) AS unread \
         FROM (SELECT * FROM scheduled_tasks WHERE owner_id=$1 \
               AND (CAST($2 AS TEXT) IS NULL OR id=$2) AND (CAST($3 AS TEXT) IS NULL OR state=$3) \
-              AND ($4='' OR {name_match}) \
+              AND ($4='' OR strpos(lower(definition::jsonb->>'name'), $4)>0) \
               AND (created_at,id)<($5,$6) ORDER BY created_at DESC,id DESC LIMIT $7) t \
-        ORDER BY t.created_at DESC,t.id DESC"
-    );
-    let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        ORDER BY t.created_at DESC,t.id DESC",
+    )
         .bind(db.owner.to_string())
         .bind(id.map(|v| v.to_string()))
         .bind(state.as_deref())

@@ -798,7 +798,7 @@ mod tests {
 
     #[tokio::test]
     async fn lazy_summary_and_detail_use_raw_positions_live_and_archived() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("lazy", None).await?;
         let id = c.id;
         let mut rows =
@@ -849,7 +849,7 @@ mod tests {
 
     #[tokio::test]
     async fn lazy_open_fills_from_prior_persisted_turns() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("lazy", None).await?;
         c.with(|st| {
             for _ in 0..20 {
@@ -878,7 +878,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_single_turn_round_trips_live_and_archived_pages() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         for count in [1_284, 10_000] {
             let c = chats.create("long turn", None).await?;
             c.with(|st| {
@@ -933,7 +933,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_pages_never_start_inside_a_file_send() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let user = || TranscriptItem::User { text: "q".into(), attachments: vec![], route: None };
         // 99 files plus their call fit the lookback; 130 files do not.
@@ -1011,7 +1011,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_live_controls_and_partial_text_do_not_shift_rows() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("live", None).await?;
         let worker = Uuid::new_v4();
         let tool = Uuid::new_v4();
@@ -1053,7 +1053,7 @@ mod tests {
     async fn usage_crosses_cold_prefix_checkpoint_and_fork_but_not_future_answers() -> Result<()> {
         use crate::turn_log::{record_usage, scope};
         use unum_proto::client::UsageCall;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("usage", None).await?;
         let id = c.id;
@@ -1120,7 +1120,7 @@ mod tests {
 
     #[tokio::test]
     async fn paged_reload_checkpoint_offsets_and_legacy_socket() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("paged", None).await?;
         let id = c.id;
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[tokio::test]
     async fn migration_moves_json_arrays_into_indexed_entries() -> Result<()> {
-        check_entries_upgrade("sqlite::memory:").await
+        check_entries_upgrade(&unum_test_db::fresh().await?).await
     }
 
     #[tokio::test]
@@ -1348,7 +1348,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_writes_only_dirty_versions_and_appends() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         let (tool, req, worker, summary) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -1361,7 +1361,12 @@ mod tests {
         c.register_runs(vec![run(worker)]);
         c.summary_delta(summary, "a");
         c.persist().await?;
-        sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries
+             FOR EACH ROW WHEN (NEW.position = 0) EXECUTE FUNCTION public.unum_test_fail('prefix rewritten')",
+        )
+        .execute(&db.pool)
+        .await?;
         c.update_run(worker, true, |r| r.response.push('a'));
         let snapshot = c.with(|st| st.persisted.snapshot(&st.stored, &[]))?;
         assert_eq!(snapshot.rows.len(), 1);
@@ -1377,7 +1382,12 @@ mod tests {
             st.stored.items.push(TranscriptItem::Thought { seconds: 2 });
             st.stored.history.push(Message::assistant("new"));
         });
-        sqlx::query("CREATE TRIGGER fail_tail BEFORE INSERT ON conversation_entries WHEN NEW.position=5 BEGIN SELECT RAISE(FAIL,'tail'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_tail BEFORE INSERT ON conversation_entries
+             FOR EACH ROW WHEN (NEW.position = 5) EXECUTE FUNCTION public.unum_test_fail('tail')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.persist().await.is_err());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT item_count FROM conversations WHERE id=$1")
@@ -1386,7 +1396,7 @@ mod tests {
                 .await?,
             5
         );
-        sqlx::query("DROP TRIGGER fail_tail").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail_tail ON conversation_entries").execute(&db.pool).await?;
         c.persist().await?;
         assert!(c.with(|st| st.persisted.snapshot(&st.stored, &[]))?.rows.is_empty());
         let fresh = Conversations::load(db).await?.get(c.id).await?.unwrap();
@@ -1397,7 +1407,7 @@ mod tests {
 
     #[tokio::test]
     async fn interrupted_old_entries_are_repaired_once() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         c.register_runs(vec![run(Uuid::new_v4())]);

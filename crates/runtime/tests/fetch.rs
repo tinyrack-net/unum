@@ -59,7 +59,7 @@ fn expressions_and_fetch_metadata() {
 #[test]
 fn server_module_uses_shared_fetch() {
     let wrapper = include_str!("../../core/src/runtime/pod_http.js");
-    let req = json!({"live": true,"pod_db":"","args":{"http":{"method":"POST","path":"/in"}},
+    let req = json!({"live": true,"capsule":true,"args":{"http":{"method":"POST","path":"/in"}},
       "code":format!("const DB = null, kv = null, UNUM = null;\n{wrapper}"),
       "modules":{"server.js":r#"
         export default {async fetch(request,{vault}) {
@@ -125,9 +125,7 @@ fn legacy_credentials_never_downgrade_to_plain_fetch() {
         return !!JSON.parse(hostCall(JSON.stringify({fetch:{url,credential:null}}))).error;
     "#});
     for capsule in [false, true] {
-        if capsule {
-            req["pod_db"] = json!("");
-        }
+        req["capsule"] = json!(capsule);
         let out =
             unum_runtime::run(serde_json::from_value(req.clone()).unwrap(), |_| panic!("unexpected call"));
         assert_eq!(out.error, None);

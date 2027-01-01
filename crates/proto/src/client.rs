@@ -260,6 +260,14 @@ pub enum WindowSource {
 // vault. The transcript, the model and the events only ever carry the
 // resulting secret id.
 
+/// Assigned by the host, never parsed from tool arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApprovalSubject {
+    Agent { id: Uuid, name: String },
+    Capsule { id: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RequestKind {
@@ -269,6 +277,10 @@ pub enum RequestKind {
         arguments: serde_json::Value,
         #[serde(default)]
         remember_chat: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<ApprovalSubject>,
+        #[serde(default)]
+        remember_tool: bool,
         #[serde(default)]
         remember_service: bool,
         #[serde(default)]
@@ -383,6 +395,7 @@ pub enum RequestResponse {
     ApproveCapsule,
     ApproveChat,
     ApproveService,
+    ApproveTool,
     Deny,
     Choose {
         option: usize,

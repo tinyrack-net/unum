@@ -74,6 +74,7 @@ class _PodBrowserState extends State<PodBrowser> {
   void _shutdown() {
     _active = false;
     _timer?.cancel();
+    _bridge.shutdown();
     widget.refresh?.pageStatus.removeListener(_announce);
     _view?.callAsFunction();
     _view = null;

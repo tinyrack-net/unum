@@ -39,6 +39,7 @@ import 'provider_flow.dart';
 import 'provider_form.dart';
 import 'capsules_page.dart';
 import 'account_editor.dart';
+import 'resources_page.dart';
 import 'notes_page.dart';
 import 'schedules_page.dart';
 import 'skills_page.dart';
@@ -87,6 +88,7 @@ enum SettingsCategory {
   vault(_SettingsGroup.identity, LucideIcons.lockKeyhole),
   users(_SettingsGroup.admin, LucideIcons.users),
   connect(_SettingsGroup.admin, LucideIcons.globe),
+  resources(_SettingsGroup.admin, LucideIcons.cpu),
   about(_SettingsGroup.app, LucideIcons.info),
   developer(_SettingsGroup.app, LucideIcons.code);
 
@@ -105,6 +107,7 @@ enum SettingsCategory {
     SettingsCategory.instructions => l.instructionsGlobal,
     SettingsCategory.general => l.settingsGeneral,
     SettingsCategory.users => l.accountUsers,
+    SettingsCategory.resources => l.resourcesTitle,
     SettingsCategory.agents => l.settingsAgents,
     SettingsCategory.chat => l.settingsChat,
     SettingsCategory.developer => l.developerOptions,
@@ -130,6 +133,7 @@ enum SettingsCategory {
   String description(AppLocalizations l) => switch (this) {
     SettingsCategory.general => l.settingsGeneralDescription,
     SettingsCategory.users => l.settingsUsersDescription,
+    SettingsCategory.resources => l.resourcesSummary,
     SettingsCategory.model => l.settingsModelDescription,
     SettingsCategory.instructions => l.instructionsGlobalHint,
     SettingsCategory.agents => l.settingsInstructionsDescription,
@@ -405,6 +409,13 @@ class SettingsCategoryList extends StatelessWidget {
         l.connectProvider,
         l.connectRemote,
       ],
+      SettingsCategory.resources => [
+        l.resourcesHeap,
+        l.resourcesWorkers,
+        l.resourcesSqlCalls,
+        l.resourcesToolCalls,
+        l.resourcesRecent,
+      ],
       SettingsCategory.thisDevice => [l.mcpLocalLink],
       SettingsCategory.general || SettingsCategory.files || SettingsCategory.about => <String>[],
       SettingsCategory.model => [l.modelKey, l.modelProvider],
@@ -628,6 +639,7 @@ class SettingsCategoryPage extends StatelessWidget {
     return switch (category) {
       SettingsCategory.general => GeneralSettings(session: session, leading: leading),
       SettingsCategory.users => UserManagementSettings(session: session, leading: leading),
+      SettingsCategory.resources => ResourceSettings(session: session, leading: leading),
       SettingsCategory.instructions => GlobalInstructionsPage(session: session, leading: leading),
       SettingsCategory.agents => InstructionsPage(session: session, leading: leading),
       SettingsCategory.chat => ChatSettingsPage(session: session, leading: leading),
@@ -752,7 +764,27 @@ class _ModelSettingsState extends State<ModelSettings> with CommandLane, Setting
 
   Future<void> _add([void Function(ConnectionFlow)? onOpen]) async {
     final previous = _connections!;
-    final result = await _open('new', onOpen: onOpen);
+    // GoRouter.push leaves the category URL unchanged but creates a Page,
+    // which overlayHistory ignores. A compact root route lets browser Back
+    // reach the flow's PopScope before leaving the category.
+    final compact =
+        TRAdaptiveWidthClass.fromWidth(MediaQuery.sizeOf(context).width) == TRAdaptiveWidthClass.compact;
+    final result = compact
+        ? await Navigator.of(context, rootNavigator: true).push<LlmProviders>(
+            MaterialPageRoute(
+              builder: (_) => TRSurface.page(
+                child: SafeArea(
+                  child: AddConnectionPage(
+                    session: widget.session,
+                    catalog: previous,
+                    leading: const SettingsUp(),
+                    onOpen: onOpen,
+                  ),
+                ),
+              ),
+            ),
+          )
+        : await _open('new', onOpen: onOpen);
     if (result == null || !mounted) return;
     setState(() => _connections = result);
     final known = {for (final p in previous.providers) p.id};

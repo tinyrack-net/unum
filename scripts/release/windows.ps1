@@ -6,8 +6,6 @@ $env:BUNDLE = (Resolve-Path "app/build/windows/$cpu/runner/Release").Path
 $env:DIST = (New-Item -Force -ItemType Directory 'out/desktop').FullName
 $env:BASENAME = "unum-$env:VERSION-windows-$Arch"
 if (!(Test-Path "$env:BUNDLE/unum.exe")) { throw 'Unum executable missing' }
-python native/browser/bundle.py "windows-$Arch" $env:BUNDLE
-if ($LASTEXITCODE) { throw 'CEF packaging failed' }
 python "$PSScriptRoot/desktop.py" verify "windows-$Arch" $env:BUNDLE
 if ($LASTEXITCODE) { throw 'Invalid desktop bundle' }
 # The updater runs outside the installation directory. Statically link the CRT.

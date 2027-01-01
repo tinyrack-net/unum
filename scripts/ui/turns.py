@@ -54,7 +54,7 @@ async def page_turns(browser, token, device, width, height):
         await host.get_by_text('Reply-' + label, exact=True).or_(host.get_by_label('Reply-' + label, exact=True)).first.wait_for()
 
     try:
-        await page.goto(BASE)
+        await page.goto(BASE + '/new')
         await page.locator('flt-semantics-placeholder').evaluate('el => el.click()')
         await send('First')
         top = prompt_top(await capture('first'))
@@ -73,7 +73,7 @@ async def page_turns(browser, token, device, width, height):
             if device == 'mobile':
                 await host.get_by_role('button', name='Open navigation').click()
             await host.get_by_role('button', name='New chat', exact=True).click()
-            await page.wait_for_url(BASE + '/')
+            await page.wait_for_url(BASE + '/new')
             await page.go_back()
             await page.wait_for_url(cid)
             await host.get_by_role('button', name='Regenerate answer').last.wait_for()

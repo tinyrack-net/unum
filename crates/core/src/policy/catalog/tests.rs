@@ -39,7 +39,8 @@ impl Fixture {
         args.browser_backend = None;
         // Never contacted: only makes browser tools available.
         args.browser_cdp_url = Some("http://127.0.0.1:9222".into());
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await.unwrap();
+        let db =
+            Db::connect(&unum_test_db::for_path(&dir.path().join("core.db")).await.unwrap()).await.unwrap();
         let store = Store::new(db.clone());
         let auth = crate::api::oidc::Auth::load().unwrap();
         let hub = env_hub::Environments::open(dir.path().join("environments"), None).await.unwrap();

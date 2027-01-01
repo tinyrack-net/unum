@@ -127,17 +127,7 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     COMPONENT Runtime)
 endif()
 
-# Both executables run directly on the desktop; Chromium is never bundled.
-set(UNUM_SERVER_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/unum-server")
-if(DEFINED ENV{UNUM_SERVER})
-  set(UNUM_SERVER_BIN "$ENV{UNUM_SERVER}")
-endif()
-if(EXISTS "${UNUM_SERVER_BIN}")
-  install(PROGRAMS "${UNUM_SERVER_BIN}" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../build/web/index.html")
-    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build/web" DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
-  endif()
-endif()
+# Bundle the optional local execution daemon when available.
 if(DEFINED ENV{UNUM_ENVD})
   set(UNUM_ENVD_BIN "$ENV{UNUM_ENVD}")
 else()

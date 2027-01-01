@@ -11,6 +11,8 @@ mod browse;
 mod edit;
 mod pages;
 pub(crate) use pages::{GalleryRequest, TimelineRequest};
+mod stream;
+pub(crate) use stream::MAX_STREAM_BYTES;
 mod thumbnail;
 mod waveform;
 
@@ -21,6 +23,18 @@ use sqlx::Row;
 use std::sync::Arc;
 use unum_proto::client::{Attachment, AttachmentMetadata, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_IMAGE_BYTES};
 use uuid::Uuid;
+
+/// Only explicitly validated client errors may be returned to an uploader.
+#[derive(Debug)]
+pub(crate) struct InvalidUpload(pub String);
+
+impl std::fmt::Display for InvalidUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidUpload {}
 
 /// Longest image edge sent to a model. Larger images cost tokens without
 /// helping most models, which downscale them anyway.
@@ -70,43 +84,54 @@ impl Objects {
     }
 }
 
-/// Media type from the content, then the name. Never trusts a client header.
-fn sniff(name: &str, data: &[u8]) -> &'static str {
+fn signature(data: &[u8]) -> Option<&'static str> {
     if let Ok(format) = image::guess_format(data) {
         match format {
-            image::ImageFormat::Png => return "image/png",
-            image::ImageFormat::Jpeg => return "image/jpeg",
-            image::ImageFormat::WebP => return "image/webp",
-            image::ImageFormat::Gif => return "image/gif",
+            image::ImageFormat::Png => return Some("image/png"),
+            image::ImageFormat::Jpeg => return Some("image/jpeg"),
+            image::ImageFormat::WebP => return Some("image/webp"),
+            image::ImageFormat::Gif => return Some("image/gif"),
             _ => {}
         }
     }
     if data.starts_with(b"%PDF-") {
-        return "application/pdf";
+        return Some("application/pdf");
     }
     match data {
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => return "audio/wav",
-        [b'f', b'L', b'a', b'C', ..] => return "audio/flac",
-        [b'I', b'D', b'3', ..] => return "audio/mpeg",
-        [0xff, b, ..] if b & 0xf6 == 0xf0 => return "audio/aac",
-        [0xff, b, ..] if b & 0xe6 == 0xe2 => return "audio/mpeg",
-        _ if data.get(4..12) == Some(b"ftypM4A ") => return "audio/mp4",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..] => return Some("audio/wav"),
+        [b'f', b'L', b'a', b'C', ..] => return Some("audio/flac"),
+        [b'I', b'D', b'3', ..] => return Some("audio/mpeg"),
+        [0xff, b, ..] if b & 0xf6 == 0xf0 => return Some("audio/aac"),
+        [0xff, b, ..] if b & 0xe6 == 0xe2 => return Some("audio/mpeg"),
+        _ if data.get(4..12) == Some(b"ftypM4A ") => return Some("audio/mp4"),
         _ => {}
     }
     if data.starts_with(b"PK\x03\x04") {
-        return "application/zip";
+        return Some("application/zip");
     }
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    None
+}
+
+/// Media type from the content, then the name. Never trusts a client header.
+fn sniff(name: &str, data: &[u8]) -> &'static str {
+    if let Some(mime) = signature(data) {
+        return mime;
+    }
     if !data.contains(&0) && std::str::from_utf8(data).is_ok() {
-        return match ext.as_str() {
-            "md" | "markdown" => "text/markdown",
-            "json" => "application/json",
-            "csv" => "text/csv",
-            "html" | "htm" => "text/html",
-            _ => "text/plain",
-        };
+        return text_mime(name);
     }
     "application/octet-stream"
+}
+
+fn text_mime(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        _ => "text/plain",
+    }
 }
 
 /// A display name the agent and the UI can show safely.
@@ -152,6 +177,27 @@ pub(crate) fn encode_image(img: image::DynamicImage) -> Result<(Vec<u8>, &'stati
         "image/jpeg"
     };
     Ok((out.into_inner(), mime, w, h))
+}
+
+// Don't collect past the expected range even if a streaming store returns
+// more data than it advertised. The local File reader already uses take(len).
+async fn bounded_bytes(object: object_store::GetResult, len: u64) -> Result<axum::body::Bytes> {
+    use futures::TryStreamExt;
+    use object_store::GetResultPayload;
+    ensure!(object.range == (0..len), "unexpected object range");
+    let bytes = if matches!(object.payload, GetResultPayload::File(..)) {
+        object.bytes().await?
+    } else {
+        let mut stream = object.into_stream();
+        let mut data = Vec::with_capacity(len as usize);
+        while let Some(chunk) = stream.try_next().await? {
+            ensure!(chunk.len() <= len as usize - data.len(), "oversized object");
+            data.extend_from_slice(&chunk);
+        }
+        data.into()
+    };
+    ensure!(bytes.len() as u64 == len, "incomplete object");
+    Ok(bytes)
 }
 
 fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
@@ -211,18 +257,24 @@ impl Attachments {
     }
 
     pub async fn upload(&self, name: &str, data: Vec<u8>) -> Result<Attachment> {
-        ensure!(!data.is_empty(), "The file is empty.");
+        ensure!(!data.is_empty(), InvalidUpload("The file is empty.".into()));
         let name = clean_name(name);
         let mime = sniff(&name, &data);
         let (bytes, width, height) = if mime.starts_with("image/") {
-            ensure!(data.len() <= MAX_IMAGE_BYTES, "Images can be at most {} MB.", MAX_IMAGE_BYTES >> 20);
+            ensure!(
+                data.len() <= MAX_IMAGE_BYTES,
+                InvalidUpload(format!("Images can be at most {} MB.", MAX_IMAGE_BYTES >> 20))
+            );
             tokio::task::spawn_blocking(move || {
-                let img = decode_image(&data)?;
+                let img = decode_image(&data).map_err(|e| InvalidUpload(e.to_string()))?;
                 Ok::<_, anyhow::Error>((data, Some(img.width()), Some(img.height())))
             })
             .await??
         } else {
-            ensure!(data.len() <= MAX_FILE_BYTES, "Files can be at most {} MB.", MAX_FILE_BYTES >> 20);
+            ensure!(
+                data.len() <= MAX_FILE_BYTES,
+                InvalidUpload(format!("Files can be at most {} MB.", MAX_FILE_BYTES >> 20))
+            );
             (data, None, None)
         };
         self.store_file("user", None, name, mime, bytes, AttachmentMetadata { width, height, removal: None })
@@ -244,16 +296,21 @@ impl Attachments {
         ensure!(data.len() <= MAX_FILE_BYTES, "File exceeds attachment limit");
         let name = clean_name(name);
         let mime = sniff(&name, &data);
+        let metadata = Self::snapshot_metadata(mime, &data)?;
+        self.store_file("assistant", draft, name, mime, data, metadata).await
+    }
+
+    fn snapshot_metadata(mime: &str, data: &[u8]) -> Result<AttachmentMetadata> {
         let mut metadata = AttachmentMetadata::default();
         if mime.starts_with("image/")
             && let Ok((w, h)) =
-                image::ImageReader::new(std::io::Cursor::new(&data)).with_guessed_format()?.into_dimensions()
+                image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?.into_dimensions()
             && u64::from(w) * u64::from(h) <= 48_000_000
         {
             metadata.width = Some(w);
             metadata.height = Some(h);
         }
-        self.store_file("assistant", draft, name, mime, data, metadata).await
+        Ok(metadata)
     }
 
     async fn store_file(
@@ -269,6 +326,16 @@ impl Attachments {
             Attachment { id: Uuid::new_v4(), name, mime: mime.into(), size: bytes.len() as u64, metadata };
         let path = Objects::new(self.db.owner, a.id, false).original;
         self.store.put(&path, bytes.into()).await.context("could not store the file")?;
+        self.record_file(origin, draft, a, path).await
+    }
+
+    async fn record_file(
+        &self,
+        origin: &str,
+        draft: Option<bool>,
+        a: Attachment,
+        path: Path,
+    ) -> Result<Attachment> {
         let result = sqlx::query(
             "INSERT INTO attachments (id, name, mime, size, metadata, origin, created_at, owner_id, draft, authored) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
@@ -454,7 +521,14 @@ impl Attachments {
 
     pub async fn bytes(&self, id: Uuid) -> Result<Vec<u8>> {
         let data = self.store.get(&self.key(id).await?).await.context("attachment unavailable")?;
-        Ok(data.bytes().await?.to_vec())
+        // Downloads stream separately. All whole-file consumers (model input,
+        // previews, text reads and edits) must stay within the inline budget.
+        let size = data.meta.size;
+        ensure!(
+            size <= MAX_FILE_BYTES as u64,
+            "File too large to read inline. Copy it into an environment to work with it."
+        );
+        Ok(bounded_bytes(data, size).await?.into())
     }
 
     /// Removes a pending upload (the user took it off the message).
@@ -746,14 +820,14 @@ mod tests {
     async fn store() -> Result<(Attachments, std::path::PathBuf)> {
         let dir = std::env::temp_dir().join(format!("unum-attach-{}", Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("objects"))?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.join("core.db")).await?).await?;
         let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.join("objects"))?);
         Ok((Attachments::new(db, store), dir))
     }
 
     #[tokio::test]
     async fn migrated_objects_and_new_uploads_are_owner_bound() -> Result<()> {
-        let db = Db::connect_until("sqlite::memory:", 38).await?;
+        let db = Db::connect_until(&unum_test_db::fresh().await?, 38).await?;
         let old = Uuid::new_v4();
         sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES($1,'deleted','old','text/plain',3,1)")
             .bind(old.to_string()).execute(&db.pool).await?;
@@ -838,7 +912,7 @@ mod tests {
         a.store.delete(&Objects::new(a.db.owner, id, false).original).await?;
         a.db.pool.close().await;
         drop(a);
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.join("core.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.join("core.db")).await?).await?;
         let a = Attachments::new(
             db,
             Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.join("objects"))?),
@@ -855,7 +929,7 @@ mod tests {
 
     #[tokio::test]
     async fn thumbnail_cleanup_covers_retention_and_removed_files() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let chat = crate::chat::Conversations::load(a.db.clone()).await?.create("chat", None).await?.id;
         let image = png(18, 12, false);
@@ -885,7 +959,7 @@ mod tests {
 
     #[tokio::test]
     async fn thumbnail_purge_retries_and_blocks_claim_while_discarding() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let id = a.upload("pending.png", png(16, 16, false)).await?.id;
         a.thumbnail(id).await?;

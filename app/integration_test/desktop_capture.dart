@@ -7,27 +7,23 @@ import 'package:http/http.dart' as http;
 import 'package:tinyrack_ui/tinyrack_ui.dart' show TRSwitch;
 import 'package:unum_app/src/pages/capture_renderer.dart';
 
-Future<void> checkDesktopCapture(WidgetTester t, String base, String token, {String? hostName}) async {
+Future<void> checkDesktopCapture(WidgetTester t, String base, String token) async {
   if (!await captureSupported()) {
     expect(Platform.isLinux, isTrue);
     return;
   }
   final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Capsule screenshots');
-  if (hostName == null) {
-    await t.ensureVisible(toggle);
-    await t.pumpAndSettle();
-    expect(t.widget<TRSwitch>(toggle).checked, isFalse);
-  } else {
-    expect(toggle, findsNothing);
-  }
+  await t.ensureVisible(toggle);
+  await t.pumpAndSettle();
+  expect(t.widget<TRSwitch>(toggle).checked, isFalse);
   Future<void> switchCapture(bool enabled) async {
     await t.tap(toggle.hitTestable());
     await t.pumpAndSettle();
     expect(t.widget<TRSwitch>(toggle).checked, enabled);
   }
 
-  if (hostName == null) await switchCapture(true);
-  final prefix = hostName == null ? 'capture' : 'local-capture';
+  await switchCapture(true);
+  const prefix = 'capture';
   final out = Platform.environment['OUT'];
   if (Platform.isLinux && Platform.environment['UNUM_TEST_POD_XVFB'] == '1' && out != null) {
     await Process.run('ffmpeg', [
@@ -93,7 +89,7 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token, {Str
       if (ev['type'] == 'request') {
         final request = ev['request'];
         expect(request['tool'], 'capsule_capture');
-        expect(request['arguments']['capture_device'], hostName ?? 'Test PC');
+        expect(request['arguments']['capture_device'], 'Test PC');
         expect(++approvals, 1);
         ws.add(
           jsonEncode({
@@ -132,6 +128,6 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token, {Str
   } finally {
     await ws.close();
     await setMode(policy['mode'], smart['revision']);
-    if (hostName == null) await switchCapture(false);
+    await switchCapture(false);
   }
 }

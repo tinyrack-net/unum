@@ -293,7 +293,7 @@ mod tests {
 
     #[tokio::test]
     async fn scope_ordering_compaction_and_windows() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let project = Uuid::new_v4();
         let second = Uuid::new_v4();

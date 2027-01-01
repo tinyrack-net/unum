@@ -24,6 +24,5 @@ pub mod prompts;
 pub mod runtime;
 pub mod schedules;
 pub mod skills;
-pub mod sqlite;
 pub mod subagents;
 pub mod vault;

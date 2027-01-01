@@ -98,7 +98,12 @@ async def open_observer(page: Page, tag: str):
 async def main():
     c = httpx.Client(timeout=60)
     token = setup(BASE, device='browser-ui')
-    [first] = c.get(f'{BASE}/api/browser/profiles', headers={'Authorization': f'Bearer {token}'}).raise_for_status().json()
+    # Fresh accounts allow actions automatically; exercise the approval cards in Smart mode.
+    headers = {'Authorization': f'Bearer {token}'}
+    policy_url = f'{BASE}/api/settings/policy'
+    policy = c.get(policy_url, headers=headers).raise_for_status().json()
+    c.put(policy_url, headers=headers, json={**policy, 'mode': 'smart'}).raise_for_status()
+    [first] = c.get(f'{BASE}/api/browser/profiles', headers=headers).raise_for_status().json()
     profile = first['id']
 
     async with async_playwright() as p:
@@ -243,9 +248,12 @@ async def main():
         open_help = json.dumps({"profile": profile, "url": f"{SITE}/help"})
         # As for sign-in, let Flutter attach its editing element before typing.
         await page.wait_for_timeout(200)
-        await page.keyboard.type(f"Help @call browser_open {open_help} @call browser_request_help {{\"profile\":\"{profile}\"}} "
+        await page.keyboard.insert_text(f"Help @call browser_open {open_help} @call browser_request_help {{\"profile\":\"{profile}\"}} "
                                  "@say {{out:1}}")
         await page.keyboard.press("Enter")
+        if not await wait(page, 'Allow access to this site', 10):
+            print((await sem(page).aria_snapshot())[-1600:], flush=True)
+            raise AssertionError('missing help site approval')
         await allow(1)
         assert await wait(page, r"Only you can see this tab", 10), (await labels(page))[-12:]
         check(await wait(page, r"Only you can see this tab", 2), "help card says the tab is private, briefly")
@@ -276,7 +284,7 @@ async def main():
         await page.wait_for_timeout(500)
         await page.screenshot(path=OUT / "07-typed-desktop.png")
         await sem(page).get_by_role("button", name="Hand back", exact=True).click()
-        check(await wait(page, r"clear the password field", 5), "a filled password explains why control stays")
+        check(await wait(page, r"clear all passwords and text you entered", 5), "a filled password explains why control stays")
         await page.screenshot(path=OUT / "07-refused-desktop.png")
         await page.mouse.click(*await at(page, .5, .7))
         await page.wait_for_timeout(500)
@@ -304,29 +312,42 @@ async def main():
         await sem(m).get_by_role("textbox", name="Message Unum").wait_for(timeout=8000)
         await sem(m).get_by_role("textbox", name="Message Unum").click()
         await m.wait_for_timeout(300)
-        direct = json.dumps({"profile": profile, "url": f"{SITE}/direct"})
-        await m.keyboard.type(f"Phone @call browser_open {direct} @call browser_request_help {{\"profile\":\"{profile}\"}} "
-                              "@say {{out:1}}")
-        await sem(m).get_by_role("button", name=re.compile("^Send")).first.click()
-        await sem(m).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
-        assert await wait(m, r"Open browser", 10), (await labels(m))[-12:]
-        await sem(m).get_by_role("button", name="Open browser", exact=True).click()
-        assert await wait(m, r"Live browser page", 8), (await labels(m))[-12:]
-        await m.wait_for_timeout(1800)
+        async def phone_help(path):
+            target = json.dumps({"profile": profile, "url": f"{SITE}/{path}"})
+            help_args = json.dumps({"profile": profile})
+            await m.keyboard.type(f"Phone @call browser_open {target} @call browser_request_help {help_args} "
+                                  "@say {{out:1}}")
+            await sem(m).get_by_role("button", name=re.compile("^Send")).first.click()
+            await sem(m).get_by_role('button', name='Allow once', exact=True).last.click(timeout=15000)
+            await sem(m).get_by_role("button", name="Open browser", exact=True).last.click(timeout=10000)
+            assert await wait(m, r"Live browser page", 8), (await labels(m))[-12:]
+            await m.wait_for_timeout(1800)
+
+        await phone_help('direct')
         await m.screenshot(path=OUT / "08-phone.png")
         cdp = await phone.new_cdp_session(m)
         await m.touchscreen.tap(*await at(m, .5, .14))
         check(await wait(m, r"Hide keyboard", 5), "tapping a page field opens the keyboard")
-        for part in ("ㅎ", "하", "한"):
-            await cdp.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
-            await m.wait_for_timeout(60)
-        await cdp.send("Input.insertText", {"text": "한"})
-        for part in ("ㄱ", "그", "글"):
-            await cdp.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
-            await m.wait_for_timeout(60)
-        await cdp.send("Input.insertText", {"text": "글"})
+        async def type_hangul():
+            for parts in (("ㅎ", "하", "한"), ("ㄱ", "그", "글")):
+                for part in parts:
+                    await cdp.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
+                    await m.wait_for_timeout(60)
+                await cdp.send("Input.insertText", {"text": parts[-1]})
+
+        await type_hangul()
         await m.wait_for_timeout(900)
         await m.screenshot(path=OUT / "08-phone-hangul.png")
+        # Even an ordinary search field is protected after private typing.
+        hand_back = sem(m).get_by_role("button", name="Hand back", exact=True)
+        await hand_back.click()
+        assert await wait(m, r"clear all passwords and text you entered", 5), "edited search must block handback"
+        await m.screenshot(path=OUT / "08-refused-phone.png")
+        await sem(m).get_by_label("Live browser page", exact=True).first.wait_for()
+        await m.touchscreen.tap(*await at(m, .5, .14))
+        await sem(m).get_by_role("button", name="Hide keyboard", exact=True).wait_for()
+        await m.keyboard.press("Control+a")
+        await m.keyboard.press("Backspace")
         await sem(m).get_by_role("button", name="Hide keyboard", exact=True).click()
         await m.wait_for_timeout(400)
         x, y = await at(m, .5, .7)
@@ -339,7 +360,22 @@ async def main():
         await m.screenshot(path=OUT / "08-phone-scrolled.png")
         await sem(m).get_by_role("button", name="Hand back", exact=True).click()
         check(await wait(m, r"outer", 8), "a finger scrolls the remote page")
-        check(await wait(m, r"q=••••", 3), "Hangul typed on the phone reaches the field and stays masked")
+        # /direct no longer contains input after clearing. Submit a fresh value
+        # on /echo so the agent must mask it in the returned document.
+        assert await wait(m, r"q= t=", 3), "search cleared before returning control"
+        await sem(m).get_by_role("textbox", name="Message Unum").click()
+        await m.wait_for_timeout(300)
+        await phone_help('echo')
+        # The fixture has no viewport meta tag; Chromium fits its 980px layout.
+        box = await sem(m).get_by_label("Live browser page", exact=True).first.bounding_box()
+        await m.touchscreen.tap(box['x'] + box['width'] * .1, box['y'] + box['width'] * 90 / 980)
+        await sem(m).get_by_role('button', name='Hide keyboard', exact=True).wait_for(timeout=4000)
+        await type_hangul()
+        await m.wait_for_timeout(400)
+        await m.keyboard.press("Enter")
+        await m.wait_for_timeout(700)
+        await hand_back.click()
+        check(await wait(m, r"note: ••••", 8), "Hangul typed on the phone reaches the field and stays masked")
         check("한글" not in await m.content(), "Hangul input not in transcript")
         await phone.close()
 
@@ -365,7 +401,6 @@ async def main():
         await consent('share with the model', '09-model')
         await allow(1)
         await consent('Open the popup', '09-popup')
-        headers = {'Authorization': f'Bearer {token}'}
         history = c.get(f'{BASE}/api/files', headers=headers).raise_for_status().json()['transfers']
         file_id = next(t['file']['id'] for t in history if t['file']['name'] == 'download.bin')
         await page.wait_for_timeout(1200)
@@ -409,15 +444,28 @@ async def main():
         await button('Save').wait_for(timeout=6000)
         await shots(page, '10-studio')
         name = sem(page).get_by_role('textbox', name=re.compile('^Name')).first
-        await name.click()
-        await page.keyboard.press('Control+A')
-        await page.keyboard.type('Browser')
+
+        async def rename(previous, value):
+            # The viewport changes in shots() can detach Flutter's editing element.
+            await name.click()
+            await page.wait_for_function('v => document.activeElement?.value === v', arg=previous, timeout=3000)
+            await page.wait_for_timeout(250)  # Flutter attaches the active editor after focus.
+            await page.locator('input:focus, textarea:focus').fill(value)
+            await page.wait_for_function('v => document.activeElement?.value === v', arg=value, timeout=3000)
+
+        await rename('Studio', 'Browser')
         assert await wait(page, 'already exists', 4)
+        await page.keyboard.press('Tab')
         await shots(page, '10-duplicate')
-        await page.keyboard.press('Control+A')
-        await page.keyboard.type('Research')
-        await button('Save').click(timeout=5000)
-        assert await wait(page, 'Research', 5)
+        await rename('Browser', 'Research')
+        async with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/browser/profiles/' in r.url, timeout=6000) as response:
+            await button('Save').click(timeout=5000)
+        result = await response.value
+        assert result.request.post_data_json['name'] == 'Research', result.request.post_data_json['name']
+        assert result.ok, result.status
+        saved = c.get(f'{BASE}/api/browser/profiles', headers=headers).raise_for_status().json()
+        assert any(row['id'] == result.url.rsplit('/', 1)[1] and row['name'] == 'Research' for row in saved)
+        await sem(page).get_by_role('banner', name='Research', exact=True).wait_for(timeout=5000)
         await shots(page, '10-renamed')
         await sem(page).get_by_role('button', name=re.compile('^Delete profile')).first.click()
         assert await wait(page, 'This closes all tabs in this profile', 5)

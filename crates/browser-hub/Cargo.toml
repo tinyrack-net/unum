@@ -22,4 +22,7 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 crypto_box = { version = "0.9", features = ["seal"] }
+
+[dev-dependencies]
+vault = { path = "../vault", features = ["test-postgres"] }
 tempfile = "3"

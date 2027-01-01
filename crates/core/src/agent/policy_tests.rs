@@ -336,7 +336,7 @@ async fn websearch_capsule_dom_snapshot_respects_tool_and_profile_access() -> Re
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, cdp).await.unwrap() });
-    let test = TestApp::open("sqlite::memory:", Some(url)).await?;
+    let test = TestApp::open(&unum_test_db::fresh().await?, Some(url)).await?;
     let app = &test.app;
     let conv = app.conversations.create("websearch", None).await?;
     let profile = app.browsers.profile_settings(&app.vault).await?[0].id;
@@ -385,4 +385,67 @@ async fn websearch_capsule_dom_snapshot_respects_tool_and_profile_access() -> Re
     assert_eq!(captures.load(Ordering::SeqCst), 1);
     server.abort();
     Ok(())
+}
+
+#[tokio::test]
+async fn standing_read_belongs_to_one_agent_and_never_changes_global_rules() -> Result<()> {
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let conv = app.conversations.create("approval", None).await?;
+    let mut global = app.store.policy().await?;
+    global.rules.insert("time_now".into(), Ask);
+    let saved = app.store.set_policy(global).await?;
+    let deps = turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
+    let turn = deps.turn(&conv);
+    let manifest = registry(&turn).await?;
+    let mut events = conv.open().events;
+    let answer = async {
+        let CoreToClient::Request { id, request } = events.recv().await? else { panic!() };
+        assert!(matches!(request, RequestKind::Approval {
+            subject: Some(ApprovalSubject::Agent { id, .. }), remember_chat: true,
+            remember_tool: true, remember_service: false, ..
+        } if id == turn.agent_id));
+        assert!(conv.respond(&app.vault, id, RequestResponse::ApproveService).await.is_err());
+        conv.respond(&app.vault, id, RequestResponse::ApproveTool).await
+    };
+    let args = json!({});
+    let request = authorize(&turn, &manifest.mcp, "time_now", &args, None);
+    let (result, response) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(request, answer) })
+            .await?;
+    response?;
+    result?;
+    assert_eq!(app.store.policy().await?, saved);
+    let decide = |p: &Policy| policy::decide(p, "time_now", None, false, &args);
+    let mut p = turn.current_policy().await?;
+    assert_eq!(decide(&p), Auto);
+    assert_eq!(decide(&saved), Ask);
+    p.rules.insert("time_now".into(), Deny);
+    assert_eq!(decide(&p), Deny);
+    let mut profiles = app.store.agent_profiles().await?;
+    profiles.agents[0].permissions.remove("read:time_now");
+    app.store.set_agent_profiles(profiles).await?;
+    assert_eq!(decide(&turn.current_policy().await?), Ask);
+    Ok(())
+}
+
+#[test]
+fn standing_service_read_is_not_a_write_or_a_delegated_grant() {
+    let mut p = Policy::default();
+    let service = "service:example:6563686f";
+    p.rules.insert("service:example:*".into(), Ask);
+    p.agent_overrides.insert(format!("read:{service}"), Auto);
+    let decide =
+        |p: &Policy, read| policy::decide(p, "mcp__example__echo", Some(service), read, &Value::Null);
+    assert_eq!(decide(&p, true), Auto);
+    assert_eq!(decide(&p, false), Ask);
+    p.delegated_by = Some(Uuid::new_v4());
+    assert_eq!(decide(&p, true), Ask);
+    p.delegated_by = None;
+    p.agent_overrides.insert(service.into(), Ask);
+    assert_eq!(decide(&p, true), Ask);
+    p.agent_overrides.clear();
+    p.agent_overrides.insert(format!("read:{service}"), Auto);
+    p.rules.insert("service:example:*".into(), Deny);
+    assert_eq!(decide(&p, true), Deny);
 }

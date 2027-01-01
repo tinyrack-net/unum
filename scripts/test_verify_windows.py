@@ -21,12 +21,10 @@ class WindowsDesktop(unittest.TestCase):
         self.target = self.root / 'cargo target'
         self.bundle = self.app / 'build/windows/x64/runner/Debug'
         self.bundle.mkdir(parents=True)
-        for name in ('unum.exe', 'unum-server.exe', 'envd.exe'):
+        for name in ('unum.exe', 'envd.exe'):
             (self.bundle / name).touch()
-        for name in ('debug/unum-server.exe', 'release/envd.exe'):
-            path = self.target / name
-            path.parent.mkdir(parents=True)
-            path.touch()
+        (self.target / 'release').mkdir(parents=True)
+        (self.target / 'release/envd.exe').touch()
         self.env = dict(BASE='http://127.0.0.1:17200', OUT=str(self.out), MOCK_LLM_PORT='17300',
                         CARGO_TARGET_DIR='cargo target', UNUM_ENVD='wrong', UNUM_SERVER='wrong',
                         UNUM_TEST_ROOT='wrong', UNUM_TEST_BASE='wrong', LLM_BASE_URL='wrong',
@@ -54,14 +52,14 @@ class WindowsDesktop(unittest.TestCase):
         self.assertEqual(self.env, before)
         calls = self.popen.call_args_list
         self.assertEqual([call.args[0] for call in calls], [
-            ['cargo', 'build', '--release', '-p', 'envd'], ['cargo', 'build', '-p', 'unum-core'],
+            ['cargo', 'build', '--release', '-p', 'envd'],
             ['SDK path/flutter.bat', 'pub', 'get'],
             ['SDK path/flutter.bat', 'build', 'windows', '--debug', '-t', 'integration_test/desktop_test.dart'],
             [str(self.bundle / 'unum.exe')],
         ])
-        self.assertEqual([c.kwargs['cwd'] for c in calls], [self.root] * 2 + [self.app] * 3)
-        build = calls[3].kwargs['env']
-        self.assertEqual(build['UNUM_SERVER'], str(self.target / 'debug/unum-server.exe'))
+        self.assertEqual([c.kwargs['cwd'] for c in calls], [self.root] + [self.app] * 3)
+        build = calls[2].kwargs['env']
+        self.assertNotIn('UNUM_SERVER', build)
         self.assertEqual(build['UNUM_ENVD'], str(self.target / 'release/envd.exe'))
         self.assertNotIn('DART_DEFINES', build)
         child = calls[-1].kwargs['env']
@@ -93,7 +91,7 @@ class WindowsDesktop(unittest.TestCase):
         (self.bundle / 'unum.exe').rename(self.app / 'unum.exe')
         with self.assertRaisesRegex(RuntimeError, 'bundle'):
             win.desktop(self.env)
-        self.assertEqual(self.popen.call_count, 4)
+        self.assertEqual(self.popen.call_count, 3)
 
     def test_build_error_stops_before_launch(self):
         self.popen.side_effect = None
@@ -114,12 +112,12 @@ class WindowsDesktop(unittest.TestCase):
     def test_timeout_kills_only_owned_tree(self):
         process = Mock(pid=321)
         process.poll.return_value = None
-        process.wait.side_effect = [0] * 4 + [subprocess.TimeoutExpired('app', 120), 1]
+        process.wait.side_effect = [0] * 3 + [subprocess.TimeoutExpired('app', 120), 1]
         self.popen.side_effect = None
         self.popen.return_value = process
         with patch.dict(os.environ, SystemRoot=str(self.root)), self.assertRaises(subprocess.TimeoutExpired):
             win.desktop(self.env)
-        self.assertEqual(process.wait.call_args_list[4].kwargs['timeout'], 120)
+        self.assertEqual(process.wait.call_args_list[3].kwargs['timeout'], 120)
         self.kill.assert_called_once_with([str(self.root / 'System32/taskkill.exe'), '/PID', '321', '/T', '/F'],
                                           timeout=15, check=True)
         process.kill.assert_called_once()

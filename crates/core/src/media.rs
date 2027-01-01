@@ -384,7 +384,7 @@ mod tests {
 
     #[tokio::test]
     async fn published_only_and_selections_survive_replay() -> Result<()> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let mut data = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(1000, 500).write_to(&mut data, image::ImageFormat::Png)?;
@@ -438,7 +438,7 @@ mod tests {
     }
     #[tokio::test]
     async fn previews_live_only_as_long_as_their_run() -> Result<()> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let mut data = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(640, 320).write_to(&mut data, image::ImageFormat::Jpeg)?;
@@ -472,7 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn draft_text_is_readable_and_offset_stays_raw() -> Result<()> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let files = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let text = "\u{d55c}\nsecond";
         let draft = files.stage_draft("draft.txt", text.as_bytes().to_vec(), true).await?;

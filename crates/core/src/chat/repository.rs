@@ -231,17 +231,18 @@ pub(super) fn activity_from(row: &sqlx::any::AnyRow, id: Uuid) -> Result<Convers
 #[cfg(test)]
 #[tokio::test]
 async fn recovery_uses_partial_index_with_many_idle_rows() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     sqlx::query(
         "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<100000) \
          INSERT INTO conversations(id,title,created_at,updated_at,owner_id) \
-         SELECT printf('00000000-0000-4000-8000-%012d',i),'cold',0,0,$1 FROM ids",
+         SELECT '00000000-0000-4000-8000-' || lpad(i::text,12,'0'),'cold',0,0,$1 FROM ids",
     )
     .bind(db.owner.to_string())
     .execute(&db.pool)
     .await?;
-    let plan = sqlx::query(concat!("EXPLAIN QUERY PLAN ", interrupted_ids!())).fetch_all(&db.pool).await?;
-    assert!(plan.iter().any(|row| row.get::<String, _>("detail").contains("conversations_interrupted")));
+    sqlx::query("ANALYZE conversations").execute(&db.pool).await?;
+    let plan = sqlx::query(concat!("EXPLAIN ", interrupted_ids!())).fetch_all(&db.pool).await?;
+    assert!(plan.iter().any(|row| row.get::<String, _>(0).contains("conversations_interrupted")));
     let chats = Conversations::load(db).await?;
     assert!(chats.repository.interrupted().await?.is_empty());
     Ok(())
@@ -277,7 +278,7 @@ mod page_tests {
 
     #[tokio::test]
     async fn scopes_and_seeks_without_loading_transcripts() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let project = Uuid::new_v4();
         let other = Uuid::new_v4();
         seed_project(&db, project).await?;

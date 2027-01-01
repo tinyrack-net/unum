@@ -128,7 +128,7 @@ mod tests {
     #[tokio::test]
     async fn reported_levels_win_and_survive_a_restart() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("core.db"));
+        let url = unum_test_db::for_path(&dir.path().join("core.db")).await?;
         let c = super::super::catalog::Catalog::load(crate::db::Db::connect(&url).await?).await?;
         assert_eq!(c.efforts("k", "claude-opus-4-5").unwrap().len(), 3);
         c.record_efforts([("k".to_owned(), Some(vec!["low".to_owned()])), ("none".to_owned(), Some(vec![]))])

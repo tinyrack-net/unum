@@ -17,7 +17,7 @@ import threading
 from integration import jobs, parallel, suite_ids
 from integration_resources import STATIC, ENVD_SUITES, requirements
 from integration_suites import SUITES, command, unsupported
-from verify_host import setup
+from verify_host import setup, postgres_fixture
 from verify_lock import lease
 
 CONTAINER_ONLY = {'browser', 'ui-browser', 'e2e', 'external'}
@@ -32,11 +32,11 @@ NATIVE = STATIC | MOCK | {
 
 def describe(name):
     if name == 'mock-envd':
-        return 'native server, SQLite, loopback LLM, mock envd (no shell)'
+        return 'native server, dedicated PostgreSQL 18 (NATIVE_PG_ROOT), loopback LLM, mock envd (no shell)'
     if name in STATIC:
         return 'native static web + Playwright (no API server)'
     resources = requirements(name)
-    parts = ['native server', 'SQLite']
+    parts = ['native server', 'dedicated PostgreSQL 18 (NATIVE_PG_ROOT)']
     for enabled, label in [(resources.web, 'web + Playwright'), (resources.mock_llm, 'loopback LLM'),
                            (resources.mcp_ttl, 'loopback MCP'), (resources.native_module, 'local module'),
                            (name in MOCK, 'mock envd (no shell)'), (name == 'android', 'unum_test emulator'),
@@ -64,7 +64,7 @@ def selection(targets):
 def environment():
     # Build tools need host SDK configuration, not inherited deployment/test addresses.
     prefixes = ('UNUM_', 'CORE_', 'LLM_', 'AWS_', 'DATABASE_', 'HUB_', 'VAULT_', 'ENVD_',
-                'BROWSER_', 'DOCKER_', 'COMPOSE_', 'TEST_', 'MOCK_', 'MCP_', 'BIFROST_')
+                'CAPSULE_DB_', 'NATIVE_PG_', 'BROWSER_', 'DOCKER_', 'COMPOSE_', 'TEST_', 'MOCK_', 'MCP_', 'BIFROST_')
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(prefixes)
            and k.upper() not in ('BASE', 'OUT', 'STACK', 'NET', 'ENV_FILE', 'PYTHONOPTIMIZE')}
     if not env.get('ANDROID_HOME') and not env.get('ANDROID_SDK_ROOT'):
@@ -117,7 +117,7 @@ def execute(names, limit, cancelled=None):
     run.mkdir(parents=True, mode=0o700)
     print('Artifacts:', run, flush=True)
     start = time.monotonic()
-    # Do not retain SQLite files, browser profiles, or executables alongside logs.
+    # Do not retain server data, browser profiles, or executables alongside logs.
     with tempfile.TemporaryDirectory(prefix='unum-verify-') as tmp, ExitStack() as lifetime:
         private = Path(tmp).resolve()
         with ExitStack() as build:
@@ -135,12 +135,19 @@ def execute(names, limit, cancelled=None):
             work = private / ident
             work.mkdir(mode=0o700)
             isolated = dict(env, UNUM_TEST_ROOT=str(work), UNUM_TEST_TRANSPORT='native')
+            # Never give builds or test clients the server fixture directory.
+            if name not in STATIC:
+                isolated['NATIVE_PG_ROOT'] = os.environ.get('NATIVE_PG_ROOT', '')
             with ExitStack() as scope:
                 if name == 'desktop-windows':
                     scope.enter_context(bundle)
                 child = scope.enter_context(stack(name, ident, run, isolated, log))
                 argv = (['uv', 'run', '-q', 'scripts/mock_envd.py', '--contract']
                         if name == 'mock-envd' else command(name, child))
+                if name == 'vault':
+                    argv = postgres_fixture(argv, os.environ)
+                    if os.environ.get('UNUM_TEST_CLUSTER_URL'):
+                        child['UNUM_TEST_CLUSTER_URL'] = os.environ['UNUM_TEST_CLUSTER_URL']
                 invoke(argv, '.', child, log, cancelled)
 
         tasks = {ident: partial(suite, name, ident) for _, name, ident in suite_ids(names)}

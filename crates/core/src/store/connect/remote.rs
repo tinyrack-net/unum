@@ -18,7 +18,6 @@ impl Store {
         }
         let owner = self.db.owner.to_string();
         let mut tx = self.db.pool.begin().await?;
-        // Reserve first to obtain SQLite's writer lock before checking permission.
         let reserved = sqlx::query(
             "INSERT INTO connect_remote_targets(owner_id,server_id,device_id)
             VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
@@ -31,21 +30,17 @@ impl Store {
         if reserved.rows_affected() != 1 {
             return Ok(false);
         }
-        macro_rules! live_device {
-            () => {
-                "SELECT d.session_id FROM connect_devices d
+        let live = sqlx::query(
+            "SELECT d.session_id FROM connect_devices d
             JOIN sessions s ON s.owner_id=d.owner_id AND s.id=d.session_id
             JOIN accounts a ON a.id=s.owner_id AND a.status='active'
-            WHERE d.owner_id=$1 AND d.session_id=$2 AND d.fingerprint=$3 AND d.remote=1"
-            };
-        }
-        let live =
-            sqlx::query(if self.db.sqlite { live_device!() } else { concat!(live_device!(), " FOR SHARE") })
-                .bind(&owner)
-                .bind(session.to_string())
-                .bind(fingerprint)
-                .fetch_optional(&mut *tx)
-                .await?;
+            WHERE d.owner_id=$1 AND d.session_id=$2 AND d.fingerprint=$3 AND d.remote=1 FOR SHARE",
+        )
+        .bind(&owner)
+        .bind(session.to_string())
+        .bind(fingerprint)
+        .fetch_optional(&mut *tx)
+        .await?;
         if live.is_none() {
             return Ok(false);
         }
@@ -139,7 +134,7 @@ mod tests {
     #[tokio::test]
     async fn remote_only_is_scoped_and_logout_survives_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("remote.db"));
+        let url = unum_test_db::for_path(&dir.path().join("remote.db")).await?;
         let store = Store::new(Db::connect(&url).await?);
         let id = store.create_session("phone", None).await?.0.id;
         let fp = "A".repeat(43);
@@ -175,7 +170,8 @@ mod tests {
     #[tokio::test]
     async fn independent_push_and_remote_revocation() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("both.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("both.db")).await?).await?);
         let actor = store.create_session("desktop", None).await?.0.id;
         let id = store.create_session("phone", None).await?.0.id;
         let fp = "A".repeat(43);

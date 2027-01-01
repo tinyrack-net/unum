@@ -75,7 +75,7 @@ async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         for device, width, height in [('desktop', 1280, 800), ('mobile', 390, 844)]:
-            page = await browser.new_page(viewport=dict(width=width, height=height), locale='en-US')
+            page = await browser.new_page(viewport=dict(width=width, height=height), locale='en-US', has_touch=device == 'mobile')
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
             await page.add_init_script(f"localStorage.setItem('flutter.core.url', JSON.stringify('{BASE}'));"

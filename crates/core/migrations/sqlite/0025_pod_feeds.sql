@@ -1,1 +1,0 @@
-ALTER TABLE pods ADD COLUMN feed_state TEXT NOT NULL DEFAULT '{}';

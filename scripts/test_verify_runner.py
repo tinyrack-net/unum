@@ -1,6 +1,5 @@
 import contextlib
 import io
-import os
 import sys
 import tempfile
 import threading
@@ -10,6 +9,7 @@ from unittest.mock import Mock, patch
 
 import verify_runner as runner
 from verify import commands
+from verify_host import postgres_fixture
 
 
 class Runner(unittest.TestCase):
@@ -28,6 +28,18 @@ class Runner(unittest.TestCase):
         self.rust = ('.', ['cargo', 'test'])
         self.test = ('app', ['flutter', 'test', 'test/loading_test.dart'])
         self.suite = ('.', ['scripts/integration.py', 'e2e'])
+
+    def test_workspace_requires_a_private_test_cluster(self):
+        cmd = ['cargo', 'test', '--workspace']
+        with patch.object(sys, 'platform', 'linux'):
+            with self.assertRaises(RuntimeError):
+                postgres_fixture(cmd, {'DATABASE_URL': 'unused'})
+            wrapped = postgres_fixture(cmd, {'UNUM_TEST_PG_ROOT': '/fixture/usr'})
+            self.assertEqual(wrapped, [sys.executable, '-B', 'tools/pg-capsule-fixture/workspace.py',
+                                       '--root', '/fixture/usr', '--', *cmd])
+            self.assertEqual(postgres_fixture(cmd, {'UNUM_TEST_CLUSTER_URL': 'fixture'}), cmd)
+        with patch.object(sys, 'platform', 'win32'), self.assertRaises(RuntimeError):
+            postgres_fixture(cmd, {'UNUM_TEST_PG_ROOT': 'unsupported'})
 
     def test_deps_only_reused_after_stable_success(self):
         def repeat():
@@ -70,16 +82,14 @@ class Runner(unittest.TestCase):
         self.assertEqual(runner.execute([self.rust, self.test], self.metrics, serial=True), 7)
         self.assertEqual(self.run.call_args.args[0], self.rust[1])
 
-    def test_server_initialization_once_and_child_only(self):
-        before = os.environ.get('UNUM_TEST_SERVER')
+    def test_only_accounts_builds_a_server(self):
+        widgets = list(commands(['flutter:all'], False))
+        self.assertEqual(widgets, [('app', ['flutter', 'test'])])
+        self.assertEqual(runner.resources(widgets[0][1]), ('flutter',))
         plan = list(commands(['accounts', 'flutter:all'], False))
         self.assertEqual(sum(cmd[:2] == ['cargo', 'build'] for _, cmd in plan), 1)
-        self.assertEqual(os.environ.get('UNUM_TEST_SERVER'), before)
         runner.execute(plan, self.metrics)
-        self.assertEqual(self.run.call_args.kwargs['env']['UNUM_TEST_SERVER'],
-                         str((Path(os.getenv('CARGO_TARGET_DIR') or 'target') / 'debug' /
-                              ('unum-server.exe' if os.name == 'nt' else 'unum-server')).resolve()))
-        self.assertEqual(os.environ.get('UNUM_TEST_SERVER'), before)
+        self.assertIsNone(self.run.call_args.kwargs['env'])
         self.assertEqual([c.args[0] for c in self.run.call_args_list], [runner.native(cmd)[0] for _, cmd in plan])
 
     def test_combined_gate_and_standalone_gate(self):
@@ -105,8 +115,8 @@ class Runner(unittest.TestCase):
         with patch.object(runner, 'lease', lease):
             runner.execute(list(commands(['accounts', 'flutter:all'], False)), self.metrics)
         self.assertEqual(events[events.index('acquire rust'):], [
-            'acquire rust', 'cargo', 'uv', 'uv', 'acquire flutter', 'flutter',
-            'release flutter', 'release rust',
+            'acquire rust', 'cargo', 'uv', 'uv', 'release rust',
+            'acquire flutter', 'flutter', 'release flutter',
         ])
 
 

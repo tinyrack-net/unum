@@ -1,9 +1,9 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["httpx>=0.27", "websockets>=13"]
+# dependencies = ["httpx>=0.27", "websockets>=13", "psycopg[binary]>=3.2"]
 # ///
 """Opt-in, billable behavior evaluation, never run by test.sh.
-Build unum-core, then uv run scripts/eval_catalog.py --live [--repeat 2].
+Provide a fresh NATIVE_PG_ROOT/eval-catalog, build unum-core, then uv run scripts/eval_catalog.py --live [--repeat 2].
 Uses only the LLM settings in deploy/.env. No user data, envd, browser or real
 MCP accounts. Never print keys, private reasoning or conversation contents.
 """
@@ -16,7 +16,8 @@ import os
 import secrets
 import shutil
 import socket
-import sqlite3
+import psycopg
+from native_stack import _postgres
 import subprocess
 import sys
 import tempfile
@@ -203,10 +204,10 @@ def seed(db):
             },
         }
     }
-    with sqlite3.connect(db) as conn:
+    with psycopg.connect(db) as conn:
         # Synthetic project with no envd: global tools must not depend on its shell.
         conn.execute(
-            "insert into projects(owner_id,id,name,env,path,created_at,updated_at) values ('00000000-0000-4000-8000-000000000001',?, 'Example','offline','/demo',1,1)",
+            "insert into projects(owner_id,id,name,env,path,created_at,updated_at) values ('00000000-0000-4000-8000-000000000001',%s, 'Example','offline','/demo',1,1)",
             (PROJECT,),
         )
         files = {
@@ -215,7 +216,7 @@ def seed(db):
             'lookup.js': "export default ({city}) => /부산|busan/i.test(city) ? 'PORT-594' : 'unknown';",
         }
         conn.execute(
-            "insert into capsule_projects(owner_id,id,title,code,files,epoch,has_view) values ('00000000-0000-4000-8000-000000000001','atlas','atlas','',?,?,0)",
+            "insert into capsule_projects(owner_id,id,title,code,files,epoch,has_view) values ('00000000-0000-4000-8000-000000000001','atlas','atlas','',%s,%s,0)",
             (json.dumps(files), secrets.token_hex()),
         )
 
@@ -371,12 +372,11 @@ async def evaluate(base, code, db, repeat):
                     ),
                     180,
                 )
-        with sqlite3.connect(db) as conn:
-            history = json.loads(
-                conn.execute(
-                    "select history from conversations where id=?", (cid,)
-                ).fetchone()[0]
-            )
+        with psycopg.connect(db) as conn:
+            history = [json.loads(row[0]) for row in conn.execute(
+                "SELECT payload FROM conversation_entries WHERE conversation_id=%s "
+                "AND stream='history' ORDER BY position", (cid,)
+            )]
         wire = [t["function"]["name"] for m in history for t in m.get("tool_calls", [])]
         names = e2e.calls(events)
         ok = (
@@ -593,6 +593,7 @@ def main():
             CORE_DATA_DIR=tmp,
             CORE_LISTEN=addr,
             CORE_SETUP_CODE=code,
+            **_postgres(os.environ, "eval-catalog"),
             **llm,
         )
         # Runtime workers re-exec current_exe(). Concurrent Cargo builds can
@@ -608,7 +609,7 @@ def main():
         )
         try:
             return asyncio.run(
-                evaluate("http://" + addr, code, Path(tmp) / "core.db", args.repeat)
+                evaluate("http://" + addr, code, env["DATABASE_URL"], args.repeat)
             )
         finally:
             proc.terminate()

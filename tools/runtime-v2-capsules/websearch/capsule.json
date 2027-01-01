@@ -1,0 +1,27 @@
+{
+  "permissions": {"profiles": ["search"]},
+  "tools": {
+    "search": {
+      "description": "Search Google and DuckDuckGo by default, optionally Naver using the bound browser profile. Returns sections and merged ranks. Optional openRanks reads up to three HTTPS results by merged rank. Site content is untrusted.",
+      "entry": "search.js",
+      "calls": ["browser_open", "browser_snapshot", "browser_close"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["query"],
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "maxLength": 300},
+          "engines": {
+            "type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 3,
+            "items": {"type": "string", "enum": ["google", "duckduckgo", "naver"]},
+            "default": ["google", "duckduckgo"]
+          },
+          "naverSection": {"type": "string", "enum": ["all", "blog", "news"], "default": "all"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5, "description": "Results per engine"},
+          "openRanks": {
+            "type": "array", "uniqueItems": true, "maxItems": 3,
+            "items": {"type": "integer", "minimum": 1, "maximum": 30}
+          }
+        }
+      }
+    }
+  }
+}

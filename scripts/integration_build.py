@@ -1,7 +1,6 @@
 """Plan parallel integration prerequisites; each job runs its steps in order."""
 
 import os
-import sys
 from pathlib import Path
 
 from integration_resources import image_services, requirements
@@ -40,8 +39,7 @@ def prerequisites(names: list[str], full: bool, env: dict) -> dict[str, list[tup
             _step('cargo', 'clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'),
             _step('cargo', 'test', '--workspace'),
         ]
-    if full or any(spec.native_module for spec in specs):
-        jobs.setdefault('rust' if full else 'module-check', []).append(
+        jobs['rust'].append(
             _step('cargo', 'build', '-p', 'unum-core', '--example', 'module_check'))
     if full or any(spec.native_envd for spec in specs):
         jobs.setdefault('rust' if full else 'envd', []).append(_step('cargo', 'build', '-p', 'envd'))
@@ -50,10 +48,8 @@ def prerequisites(names: list[str], full: bool, env: dict) -> dict[str, list[tup
 
     # Keep all consumers of the Flutter output tree in one job. The desktop
     # bundle needs release envd before CMake runs, not just before suite launch.
-    app = jobs['flutter' if full else 'desktop-build'] = [_step('cargo', 'build', '-p', 'unum-core')]
+    app = jobs['flutter' if full else 'desktop-build'] = []
     target = Path(env.get('CARGO_TARGET_DIR') or 'target').resolve()
-    suffix = '.exe' if sys.platform == 'win32' else ''
-    server = str(target / 'debug' / ('unum-server' + suffix))
     if full:
         if not Path('app/.dart_tool/package_config.json').exists():
             app.append(_step('flutter', 'pub', 'get', '--enforce-lockfile', cwd='app'))
@@ -63,13 +59,13 @@ def prerequisites(names: list[str], full: bool, env: dict) -> dict[str, list[tup
             _step('dart', 'format', '--output=none', '--set-exit-if-changed', 'lib', 'test', cwd='app'),
             _step('flutter', 'analyze', cwd='app'),
             _step('scripts/ui-check', '--strict'),
-            _step('flutter', 'test', cwd='app', UNUM_TEST_SERVER=server),
+            _step('flutter', 'test', cwd='app'),
         ])
     release = _step('cargo', 'build', '--release', '-p', 'envd')
     if desktop:
         app.extend([
             release,
-            linux_build(_step, target, server),
+            linux_build(_step, target),
         ])
     else:
         jobs['rust'].append(release)

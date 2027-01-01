@@ -13,13 +13,13 @@ Widget app(Widget child) => MaterialApp(
 );
 
 void main() {
-  testWidgets('only a running host warns about the local server', (tester) async {
+  testWidgets('client updates never warn about server shutdown', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     for (final role in UpdateRole.values) {
       await tester.pumpWidget(app(UpdatePrompt(version: '0.1.3', role: role)));
       await tester.pumpAndSettle();
-      expect(find.textContaining('로컬 서버'), role == UpdateRole.host ? findsOneWidget : findsNothing);
+      expect(find.textContaining('로컬 서버'), findsNothing);
       expect(find.textContaining('종료'), role == UpdateRole.mobile ? findsNothing : findsOneWidget);
       expect(find.text('나중에'), findsOneWidget);
       expect(find.text(role == UpdateRole.mobile ? '업데이트' : '업데이트 후 다시 시작'), findsOneWidget);

@@ -1,4 +1,4 @@
-//! Run with dedicated loopback TEST_CDP and/or UNUM_TEST_BROWSER_HOST.
+//! Run with dedicated loopback TEST_CDP.
 use anyhow::Result;
 use browser_hub::{Services, Session};
 use std::sync::Arc;
@@ -89,12 +89,4 @@ async fn shared_cdp_tabs() -> Result<()> {
     let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
     let vault = vault.profile(uuid::Uuid::from_u128(1));
     check(Arc::new(Services::new(std::env::var("TEST_CDP")?, vault))).await
-}
-#[tokio::test]
-#[ignore = "packaged UNUM_TEST_BROWSER_HOST and display"]
-async fn shared_cef_tabs() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (_, vault) = vault::Vault::open(dir.path().into(), None, None).await?;
-    let vault = vault.profile(uuid::Uuid::from_u128(1));
-    check(Arc::new(Services::embedded(std::env::var("UNUM_TEST_BROWSER_HOST")?.into(), vault))).await
 }

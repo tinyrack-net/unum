@@ -224,7 +224,7 @@ mod tests {
     #[tokio::test]
     async fn resolution_order_and_persistence() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("unum-catalog-{}", uuid::Uuid::new_v4()));
-        let url = unum_proto::sqlite::url(&dir.join("core.db"));
+        let url = unum_test_db::for_path(&dir.join("core.db")).await?;
         let db = Db::connect(&url).await?;
         let c = Catalog::load(db.clone()).await?;
         assert_eq!(c.resolve("k", "mock-model", None), (FALLBACK_WINDOW, WindowSource::Fallback));

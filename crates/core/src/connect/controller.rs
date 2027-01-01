@@ -1,11 +1,11 @@
 //! One generation per process, shared across all account scopes. A read lease
 //! covers a management request; a writer drains the previous generation before
 //! publishing its successor. Never expose an interactive identity on direct WS.
-use super::{ServerIdentity, registration, startup_with_storage, valid_origin};
+use super::{ServerIdentity, registration, startup, valid_origin};
 use crate::{App, store::connect::settings::POLICY};
 use anyhow::{Result, anyhow};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Weak},
 };
 use tokio::sync::{RwLock, RwLockReadGuard};
@@ -27,9 +27,8 @@ enum Mode {
     #[default]
     Unavailable,
     Managed(Option<Arc<ServerIdentity>>),
-    Local {
+    Interactive {
         origin: String,
-        dir: Option<PathBuf>,
     },
 }
 
@@ -60,7 +59,6 @@ impl Controller {
     pub(crate) async fn configure(
         pool: &sqlx::AnyPool,
         vault: &Path,
-        local: Option<&Path>,
         system_vault: &vault::Vault,
     ) -> Arc<Self> {
         // Even an explicit false, malformed value or lone manual key opts out
@@ -84,21 +82,16 @@ impl Controller {
         .iter()
         .any(|key| std::env::var_os(key).is_some());
         let mode = if explicit {
-            Mode::Managed(startup_with_storage(pool, |key| std::env::var_os(key), vault, local).await)
+            Mode::Managed(startup(pool, |key| std::env::var_os(key), vault).await)
         } else {
-            let dir = local.filter(|_| std::env::var_os("CORE_FILES_S3_BUCKET").is_none());
-            if valid_origin(default_origin()) {
-                Mode::Local { origin: default_origin().to_owned(), dir: dir.map(Path::to_owned) }
-            } else {
-                Mode::Unavailable
-            }
+            Self::interactive_mode(default_origin())
         };
         Arc::new(Self { mode, system_vault: Some(system_vault.clone()), ..Default::default() })
     }
 
     pub(crate) fn setup_offer(&self) -> Option<(&str, bool)> {
         match &self.mode {
-            Mode::Local { origin, .. } => Some((origin, push_supported())),
+            Mode::Interactive { origin } => Some((origin, push_supported())),
             _ => None,
         }
     }
@@ -112,20 +105,18 @@ impl Controller {
     #[cfg(test)]
     pub(crate) fn test_external(vault: &vault::Vault, port: u16) -> Arc<Self> {
         Arc::new(Self {
-            mode: Mode::Local { origin: OFFICIAL.into(), dir: None },
+            mode: Mode::Interactive { origin: OFFICIAL.into() },
             system_vault: Some(vault.clone()),
             loopback: Some(port),
             ..Default::default()
         })
     }
 
-    #[cfg(test)]
-    fn local_mode(local: Option<&Path>, origin: Option<&str>) -> Mode {
-        match (local, origin.filter(|v| valid_origin(v))) {
-            (Some(dir), Some(origin)) => {
-                Mode::Local { origin: origin.trim_end_matches('/').to_owned(), dir: Some(dir.to_owned()) }
-            }
-            _ => Mode::Unavailable,
+    fn interactive_mode(origin: &str) -> Mode {
+        if valid_origin(origin) {
+            Mode::Interactive { origin: origin.trim_end_matches('/').to_owned() }
+        } else {
+            Mode::Unavailable
         }
     }
 
@@ -154,7 +145,7 @@ impl Controller {
         runtime.root = Arc::downgrade(app);
         match &self.mode {
             Mode::Managed(Some(identity)) => runtime.launch(app, identity.clone()),
-            Mode::Local { .. } => self.restore(&mut runtime, app).await,
+            Mode::Interactive { .. } => self.restore(&mut runtime, app).await,
             _ => (),
         }
     }
@@ -171,7 +162,7 @@ impl Controller {
     }
 
     async fn restore(&self, runtime: &mut Runtime, app: &Arc<App>) {
-        let Mode::Local { origin, dir } = &self.mode else { return };
+        let Mode::Interactive { origin } = &self.mode else { return };
         let Ok(saved) = app.store.connect_settings().await else {
             tracing::warn!("Connect disabled: cannot verify stored consent");
             return;
@@ -182,7 +173,6 @@ impl Controller {
                 runtime,
                 app,
                 origin,
-                dir.as_deref(),
                 saved.remote_access_enabled,
                 saved.mobile_notifications_enabled,
             )
@@ -195,42 +185,22 @@ impl Controller {
         runtime: &mut Runtime,
         app: &Arc<App>,
         origin: &str,
-        dir: Option<&Path>,
         remote: bool,
         mobile: bool,
     ) {
-        let get = |key: &str| match key {
-            "CORE_CONNECT_ENABLED"
-            | "CORE_CONNECT_AUTO_IDENTITY"
-            | "CORE_CONNECT_REGISTER"
-            | "CORE_CONNECT_LOCAL_KEYS" => Some("true".into()),
-            "CORE_CONNECT_RELAY_URL" => Some(origin.into()),
-            "CORE_CONNECT_MOBILE_NOTIFICATIONS" if mobile => Some("true".into()),
-            "CORE_CONNECT_PUSH_ONLY" if !remote => Some("true".into()),
-            _ => None,
+        let Some(vault) = &self.system_vault else { return };
+        let Ok(identity) =
+            super::startup::startup_with_vault(&app.store.db.pool, vault, origin, remote, mobile).await
+        else {
+            tracing::warn!("Connect disabled: check persistent system keys and stored identity");
+            return;
         };
-        let identity = if let Some(dir) = dir {
-            startup_with_storage(&app.store.db.pool, get, &dir.join("vault/master.key"), Some(dir)).await
-        } else if let Some(vault) = &self.system_vault {
-            match super::startup::startup_with_vault(&app.store.db.pool, vault, origin, remote, mobile).await
-            {
-                Ok(identity) => Some(Arc::new(identity)),
-                Err(_) => {
-                    tracing::warn!("Connect disabled: check persistent system keys and stored identity");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        if let Some(identity) = identity {
-            #[cfg(test)]
-            {
-                let Some(port) = self.loopback else { return };
-                identity.registration.as_ref().unwrap().loopback_port.set(port).unwrap();
-            }
-            runtime.launch(app, identity);
+        #[cfg(test)]
+        {
+            let Some(port) = self.loopback else { return };
+            identity.registration.as_ref().unwrap().loopback_port.set(port).unwrap();
         }
+        runtime.launch(app, Arc::new(identity));
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -257,7 +227,7 @@ impl Controller {
                 identity.as_ref().is_some_and(|id| !id.push_only()),
                 identity.as_ref().is_some_and(|id| id.mobile_enabled()),
             ),
-            Mode::Local { origin, .. } => {
+            Mode::Interactive { origin } => {
                 let app = runtime.app()?;
                 let saved = app.store.connect_settings().await?;
                 let origin = if saved.custom_origin {
@@ -329,7 +299,7 @@ impl Controller {
         origin: &str,
         actor: (Uuid, Uuid),
     ) -> Result<Option<ConnectSettings>> {
-        let Mode::Local { origin: default, .. } = &self.mode else { return Ok(None) };
+        let Mode::Interactive { origin: default } = &self.mode else { return Ok(None) };
         if !valid_origin(origin) || origin.ends_with('/') || !(0..i64::MAX).contains(&revision) {
             return Ok(None);
         }
@@ -359,7 +329,7 @@ impl Controller {
         mobile: bool,
         reviewed: &str,
     ) -> Result<Option<ConnectSettings>> {
-        let Mode::Local { origin, dir } = &self.mode else { return Ok(None) };
+        let Mode::Interactive { origin } = &self.mode else { return Ok(None) };
         let mut runtime = self.runtime.write().await;
         let app = runtime.app()?;
         let saved = app.store.connect_settings().await?;
@@ -380,7 +350,7 @@ impl Controller {
         if !remote && !mobile {
             runtime.stop().await;
         } else if !saved.enabled_for(origin) {
-            self.activate(&mut runtime, &app, origin, dir.as_deref(), remote, mobile).await;
+            self.activate(&mut runtime, &app, origin, remote, mobile).await;
         } else if let (Some(central), Some(workers)) = (&central, &runtime.workers) {
             workers
                 .configure(
@@ -457,9 +427,10 @@ mod tests {
 
     const ORIGIN: &str = "https://central.example.invalid";
 
-    fn local(dir: &Path, port: u16) -> Arc<Controller> {
+    fn interactive(vault: &vault::Vault, port: u16) -> Arc<Controller> {
         Arc::new(Controller {
-            mode: Controller::local_mode(Some(dir), Some(ORIGIN)),
+            mode: Controller::interactive_mode(ORIGIN),
+            system_vault: Some(vault.clone()),
             loopback: Some(port),
             ..Default::default()
         })
@@ -578,12 +549,10 @@ mod tests {
 
     #[tokio::test]
     async fn deployment_gates_are_read_only() -> Result<()> {
-        let dir = tempfile::tempdir()?;
         for mode in [
-            Controller::local_mode(None, Some(ORIGIN)),
-            Controller::local_mode(Some(dir.path()), None),
-            Controller::local_mode(Some(dir.path()), Some("http://central.invalid")),
-            Controller::local_mode(Some(dir.path()), Some("https://central.invalid/path")),
+            Controller::interactive_mode(""),
+            Controller::interactive_mode("http://central.invalid"),
+            Controller::interactive_mode("https://central.invalid/path"),
             Mode::Managed(None),
         ] {
             let controller = Arc::new(Controller { mode, ..Default::default() });
@@ -603,11 +572,10 @@ mod tests {
     #[tokio::test]
     async fn startup_rejects_mismatched_consent_before_key_creation() -> Result<()> {
         let test = TestApp::on_disk(None).await?;
-        let dir = tempfile::tempdir()?;
         let store = &test.root.store;
         let actor = (store.db.owner, store.create_session("desktop", None).await?.0.id);
         assert!(store.save_connect_settings(true, 0, "https://previous.invalid", POLICY, actor).await?);
-        let controller = local(dir.path(), 1);
+        let controller = interactive(&test.root.vault, 1);
         controller.start(&test.root).await;
         assert_eq!(controller.settings().await?.state, State::Disabled);
         assert!(
@@ -615,7 +583,7 @@ mod tests {
         );
         assert!(controller.update(true, 1, ORIGIN.into(), POLICY + 1, actor).await?.is_none());
         assert!(controller.identity().await.is_none());
-        assert!(!dir.path().join("connect-keys").exists());
+        assert!(test.root.vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
         Ok(())
     }
 
@@ -657,8 +625,7 @@ mod tests {
                 async { StatusCode::NOT_FOUND }
             });
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let dir = tempfile::tempdir()?;
-        let local = local(dir.path(), port);
+        let local = interactive(&test.root.vault, port);
         local.start(root).await;
         local.update_mode(false, 0, ORIGIN.into(), POLICY, (actor.owner, actor.id), true).await?.unwrap();
         wait(&local, State::Active).await?;
@@ -765,7 +732,6 @@ mod tests {
         let test = TestApp::on_disk(None).await?;
         let root = &test.root;
         let store = &root.store;
-        let dir = tempfile::tempdir()?;
         let actor = (store.db.owner, store.create_session("admin", None).await?.0.id);
         let phone = store.create_session("Android", None).await?.0.id;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -783,7 +749,7 @@ mod tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         for method in [Method::PUT, Method::HEAD] {
-            let controller = local(dir.path(), port);
+            let controller = interactive(&test.root.vault, port);
             controller.start(root).await;
             if method == Method::PUT {
                 assert!(rx.try_recv().is_err());
@@ -819,7 +785,6 @@ mod tests {
     #[tokio::test]
     async fn consent_before_registration_drain_and_restart_without_regrant() -> Result<()> {
         let test = TestApp::on_disk(None).await?;
-        let dir = tempfile::tempdir()?;
         let root = &test.root;
         let store = &root.store;
         let actor = (store.db.owner, store.create_session("desktop", None).await?.0.id);
@@ -842,10 +807,10 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let controller = local(dir.path(), port);
+        let controller = interactive(&test.root.vault, port);
         controller.start(root).await;
         assert_eq!(controller.settings().await?.state, State::Disabled);
-        assert!(!dir.path().join("connect-keys").exists());
+        assert!(test.root.vault.with_connect_keys(false, |_, _| Ok(())).await.is_err());
         let enable = || controller.update(true, 0, ORIGIN.into(), POLICY, actor);
         let (a, b) = tokio::join!(enable(), enable());
         assert_ne!(a?.is_some(), b?.is_some());
@@ -877,9 +842,9 @@ mod tests {
         assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Closed));
         assert!(!relay.spawn(async {}));
         assert!(controller.identity().await.is_none());
-        assert!(dir.path().join("connect-keys/keys.v1").is_file());
+        test.root.vault.with_connect_keys(false, |_, _| Ok(())).await?;
         controller.shutdown().await;
-        let restored = local(dir.path(), port);
+        let restored = interactive(&test.root.vault, port);
         restored.start(root).await;
         assert_eq!(restored.settings().await?.state, State::Disabled);
         restored.update(true, 2, ORIGIN.into(), POLICY, actor).await?.unwrap();
@@ -889,7 +854,7 @@ mod tests {
         release.send(StatusCode::UNAUTHORIZED).unwrap();
         wait(&restored, State::Failed).await?;
         restored.shutdown().await;
-        let resumed = local(dir.path(), port);
+        let resumed = interactive(&test.root.vault, port);
         resumed.start(root).await;
         let (method, revision, _blocked) = timeout(Duration::from_secs(5), rx.recv()).await?.unwrap();
         assert_eq!((method, revision), (Method::HEAD, 3));

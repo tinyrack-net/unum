@@ -59,7 +59,7 @@ class _Store extends SettingsStore {
   Future<CoreConfig?> load() async {
     final saved = await super.load();
     if (saved == null) return null;
-    return CoreConfig(baseUrl: saved.baseUrl, token: saved.token, local: saved.local, backend: backend);
+    return CoreConfig(baseUrl: saved.baseUrl, token: saved.token, backend: backend);
   }
 }
 
@@ -97,8 +97,23 @@ void main() {
     expect(login.headers['authorization'], isNull);
     expect(jsonDecode(login.body), {'email': _email, 'password': 'test-only', 'device_name': 'test-device'});
     final saved = (await SettingsStore().load())!;
-    expect((saved.baseUrl, saved.local, saved.token), (_url, false, _token));
+    expect((saved.baseUrl, saved.token), (_url, _token));
     backend.requests.clear();
+  });
+
+  test('former host settings never restore a login, even at the same address', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('core.local', true);
+    final restored = session();
+    await restored.boot();
+    expect(restored.stage, AppStage.connect);
+    expect(backend.requests, isEmpty);
+    final store = SettingsStore();
+    await store.save(const CoreConfig(baseUrl: _url));
+    final direct = await store.load();
+    expect(direct!.baseUrl, _url);
+    expect(direct.token, isNull);
+    expect(prefs.containsKey('core.local'), isFalse);
   });
 
   test('direct URL login survives restart without resubmitting credentials', () async {
@@ -125,7 +140,7 @@ void main() {
     expect(backend.requests.map((r) => r.url.path), ['/api/status', '/api/me']);
     expect(backend.requests.last.headers['authorization'], 'Bearer $_token');
     final saved = (await SettingsStore().load())!;
-    expect((saved.baseUrl, saved.local, saved.token), (_url, false, null));
+    expect((saved.baseUrl, saved.token), (_url, null));
 
     backend.requests.clear();
     final restarted = session();

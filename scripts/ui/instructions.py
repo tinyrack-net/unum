@@ -34,8 +34,8 @@ async def prompt_checks(c, token, cid, second, baseline):
     # Other model-facing texts are visible, never editable.
     references = {g['id']: {p['id']: p['content'] for p in g['prompts']} for g in initial['references']}
     assert {group: list(prompts) for group, prompts in references.items()} == {
-        'compaction': ['main', 'fragment', 'create', 'update', 'current_task', 'preferences', 'limit', 'prior', 'handoff'],
-        'goal': ['continue', 'objective'],
+        'compaction': ['main', 'fragment', 'create', 'update', 'current_task', 'preferences', 'prior', 'handoff'],
+        'goal': ['continue', 'status', 'objective'],
         'continuation': ['resume'],
         'background': ['reports', 'parent_messages', 'prior_status'],
         'attachments': ['files', 'media', 'capture', 'audio_omitted', 'file_unavailable', 'images_omitted'],
@@ -418,15 +418,13 @@ async def main():
                 assert await host.get_by_role('button', name='Unum version').count() == 0
                 # Profile choice and owner control are available with diagnostics off.
                 await visit('/settings/browser')
-                open_tab = host.get_by_role('button', name='Open new tab', exact=True).first
-                await open_tab.wait_for()
-                await host.get_by_role('button', name=re.compile('^Profile')).last.click()
                 assert profile['name'] == 'Browser'
-                choices = host.get_by_role('button', name='Browser', exact=True)
-                await choices.nth(1).wait_for()
-                await page.wait_for_timeout(700)
-                await choices.last.click()
-                await host.get_by_role('button', name='Profile Browser').wait_for()
+                open_tab = host.get_by_role('button', name='Open new tab · Browser', exact=True)
+                await open_tab.wait_for()
+                assert await open_tab.is_enabled()
+                await host.get_by_role('button', name=re.compile(r'^Browser\s+0 linked logins$')).click()
+                await page.wait_for_url('**/settings/browser/profiles/' + profile['id'])
+                await host.get_by_role('textbox', name=re.compile('^Name')).wait_for()
                 assert await browser_status(token) == 503
                 await enable_developer()
                 await host.get_by_role('switch', name='Developer options').wait_for()

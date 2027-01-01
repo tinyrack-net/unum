@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use unum_proto::{
     browser::{Action, LoginField, PageView},
     client::{CredentialField, RequestKind},
+    runtime::{ResourcePolicy, RuntimeFault},
     vault::{SecretInfo, SecretKind},
 };
 use uuid::Uuid;
@@ -30,7 +31,7 @@ use crate::{
     llm::{FunctionSpec, ToolSpec},
 };
 
-use browser_hub::{HANDOFF_IDLE, Services, Session, WAIT_DEFAULT, WAIT_MAX, WaitFor};
+use browser_hub::{HANDOFF_IDLE, Services, Session, WAIT_DEFAULT, WaitFor};
 mod backend;
 mod blockers;
 pub(crate) mod bounded;
@@ -149,7 +150,6 @@ impl Browsers {
         let vault = self.profile.map_or_else(|| self.vault.clone(), |id| self.vault.profile(id));
         let services = match self.backend.as_deref()? {
             Backend::Cdp(url) => Services::new(url.clone(), vault),
-            Backend::Embedded(host) => Services::embedded(host.clone(), vault),
         };
         Some(services.yielding(self.background))
     }
@@ -188,7 +188,7 @@ impl Browsers {
         anyhow::ensure!(!sessions.suspended.contains(&self.owner), "Account disabled");
         sessions.active.get(&self.key(conv)).filter(|s| !s.disconnected()).cloned().context("browser closed")
     }
-    async fn session(&self, conv: Uuid) -> Result<(Arc<Session>, bool)> {
+    async fn session(&self, conv: Uuid, tab_limit: u64) -> Result<(Arc<Session>, bool)> {
         let _barrier = self.barrier.lock().await;
         let map = self.vault.profiles().await?;
         let known = self.profile.is_some_and(|id| map.contains_key(&id));
@@ -202,15 +202,20 @@ impl Browsers {
             {
                 return Ok((s.clone(), false));
             }
-            anyhow::ensure!(
-                sessions
-                    .active
-                    .iter()
-                    .filter(|(k, s)| k.0 == self.owner && k.1 == conv && !s.disconnected())
-                    .count()
-                    < 12,
-                "tab limit reached"
-            );
+            let open = sessions
+                .active
+                .iter()
+                .filter(|(k, s)| k.0 == self.owner && k.1 == conv && !s.disconnected())
+                .count() as u64;
+            if open >= tab_limit {
+                return Err(RuntimeFault {
+                    code: "BROWSER_TAB_LIMIT".into(),
+                    actual: Some(open + 1),
+                    limit: Some(tab_limit),
+                    unit: Some("count".into()),
+                }
+                .into());
+            }
             anyhow::ensure!(known, "unknown profile");
             sessions.opening = Some(self.owner);
             sessions
@@ -223,8 +228,8 @@ impl Browsers {
         };
         let opened = tokio::time::timeout(Duration::from_secs(120), async {
             match sibling {
-                Some(tab) => tab.sibling().await,
-                None => Session::open(Arc::new(services)).await,
+                Some(tab) => Box::pin(tab.sibling()).await,
+                None => Box::pin(Session::open(Arc::new(services))).await,
             }
         })
         .await;
@@ -389,6 +394,16 @@ fn spec(name: &'static str, description: &'static str, parameters: Value) -> Too
 }
 
 pub fn specs() -> Vec<ToolSpec> {
+    specs_for_wait(ResourcePolicy::default().browser_wait_seconds)
+}
+
+fn wait_bounds_ms(seconds: u64) -> (u64, u64) {
+    let limit = seconds.saturating_mul(1000);
+    (limit, limit.min(WAIT_DEFAULT.as_millis() as u64))
+}
+
+pub(crate) fn specs_for_wait(seconds: u64) -> Vec<ToolSpec> {
+    let (limit, default) = wait_bounds_ms(seconds);
     let r = json!({"type": "integer", "description": "Element number from the page view or browser.document() element.ref"});
     let mut tools = vec![
         spec(
@@ -467,7 +482,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "text": {"type": "string", "minLength": 1, "description": "Text that must be on the page"},
                 "gone": {"type": "string", "minLength": 1, "description": "Text that must no longer be on the page"},
                 "clear": {"type":"boolean","const":true},
-                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": WAIT_MAX.as_millis() as u64, "description": "Defaults to 10000"}
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": limit, "default": default}
             }, "anyOf": [{"required": ["text"]}, {"required": ["gone"]}, {"required": ["clear"]}]}),
         ),
         spec(
@@ -670,7 +685,7 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
         .await?;
         source.validate_page(&page).await?;
         anyhow::ensure!(dest.existing(conv.id).await.is_err(), "destination already open");
-        let (session, _) = dest.session(conv.id).await?;
+        let (session, _) = dest.session(conv.id, turn.runtime.control.policy().browser_tabs).await?;
         if let Some(approval) = turn.refresh {
             approval.watch(&session);
         }
@@ -748,7 +763,8 @@ async fn perform(browsers: &Browsers, turn: &Turn<'_>, name: &str, args: &Value)
             Err(_) => None,
         };
         browsers.authorize_url(turn, url, true).await?;
-        let (session, replaced) = browsers.session(conv.id).await?;
+        let (session, replaced) =
+            browsers.session(conv.id, turn.runtime.control.policy().browser_tabs).await?;
         if let Some(approval) = turn.refresh {
             approval.watch(&session);
         }
@@ -858,7 +874,7 @@ fn requires_execution_approval(action: &Action) -> bool {
 
 /// Reads like a snapshot. Stopping the turn drops the wait.
 async fn wait(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<String> {
-    let (wanted, timeout) = wait_arguments(args)?;
+    let (wanted, timeout) = wait_arguments(args, turn.runtime.control.policy().browser_wait_seconds)?;
     let session = browsers.existing(turn.conv.id).await?;
     let page = session.target(None).await?;
     browsers.access(turn, page.url()).await?;
@@ -875,7 +891,7 @@ async fn wait(browsers: &Browsers, turn: &Turn<'_>, args: &Value) -> Result<Stri
     Ok(render_wait(&view, matched))
 }
 
-fn wait_arguments(args: &Value) -> Result<(WaitFor, Duration)> {
+fn wait_arguments(args: &Value, seconds: u64) -> Result<(WaitFor, Duration)> {
     #[derive(Deserialize)]
     struct A {
         text: Option<String>,
@@ -885,9 +901,19 @@ fn wait_arguments(args: &Value) -> Result<(WaitFor, Duration)> {
         timeout_ms: Option<u64>,
     }
     let a: A = serde_json::from_value(args.clone()).context("invalid arguments")?;
-    let timeout = a.timeout_ms.map_or(WAIT_DEFAULT, Duration::from_millis);
-    anyhow::ensure!(timeout <= WAIT_MAX, "timeout_ms can be at most {}", WAIT_MAX.as_millis());
-    Ok((WaitFor::with_clear(a.text.as_deref(), a.gone.as_deref(), a.clear)?, timeout))
+    let (limit, default) = wait_bounds_ms(seconds);
+    let ms = a.timeout_ms.unwrap_or(default);
+    if ms > limit {
+        return Err(RuntimeFault {
+            code: "BROWSER_WAIT_LIMIT".into(),
+            actual: Some(ms),
+            limit: Some(limit),
+            unit: Some("ms".into()),
+        }
+        .into());
+    }
+    let wanted = WaitFor::with_clear(a.text.as_deref(), a.gone.as_deref(), a.clear)?;
+    Ok((wanted, Duration::from_millis(ms)))
 }
 
 /// The first line is ours; page text cannot precede it.
@@ -1139,25 +1165,37 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let (_, vault) = Vault::open(dir.path().into(), None, None).await?;
         let browsers = Browsers::new(Some(Backend::Cdp(url)), vault, Duration::from_secs(600));
-        assert!(browsers.session(Uuid::new_v4()).await.is_err(), "no profile selected");
+        assert!(browsers.session(Uuid::new_v4(), 1).await.is_err(), "no profile selected");
         let first = *browsers.vault.profiles().await?.keys().next().unwrap();
         let browsers = browsers.select(&json!({"profile":first})).await?;
         let id = Uuid::new_v4();
-        let (old, _) = browsers.session(id).await?;
+        let (old, _) = browsers.session(id, 3).await?;
         let sibling = browsers.scoped(Uuid::new_v4());
         assert!(sibling.select(&json!({"profile":first})).await.is_err(), "another owner's profile");
         let theirs = *sibling.vault.profiles().await?.keys().next().unwrap();
         let sibling = sibling.select(&json!({"profile":theirs})).await?;
         assert!(sibling.existing(id).await.is_err());
-        let (independent, _) = sibling.session(id).await?;
+        let (independent, _) = sibling.session(id, 1).await?;
         assert_ne!(old.id, independent.id);
         let other_tab = browsers.select(&json!({"profile":first,"tab":"second"})).await?;
-        let (second, _) = other_tab.session(id).await?;
+        let Err(error) = other_tab.session(id, 1).await else { panic!("second tab should be denied") };
+        assert_eq!(
+            error.downcast_ref::<RuntimeFault>(),
+            Some(&RuntimeFault {
+                code: "BROWSER_TAB_LIMIT".into(),
+                actual: Some(2),
+                limit: Some(1),
+                unit: Some("count".into()),
+            })
+        );
+        assert_eq!(browsers.session(id, 1).await?.0.id, old.id);
+        let (second, _) = other_tab.session(id, 2).await?;
         assert_ne!(old.id, second.id);
         let work = unum_proto::browser::NewProfile { name: "Work".into(), description: String::new() };
         let work_id = browsers.add_profile(work).await?.id;
         let work = browsers.select(&json!({"profile":work_id})).await?;
-        let (work_tab, _) = work.session(id).await?;
+        assert!(work.session(id, 2).await.is_err(), "profiles share the conversation limit");
+        let (work_tab, _) = work.session(id, 3).await?;
         let viewer = browsers.direct(work_id).await?;
         // Labels change under open tabs; their data still belongs to the ID.
         let edit = unum_proto::browser::UpdateProfile {
@@ -1186,11 +1224,11 @@ mod tests {
         assert!(second.disconnected());
         // Same window as the idle reaper between extraction and close.
         browsers.sessions.lock().unwrap().active.remove(&browsers.key(id));
-        let (current, _) = browsers.session(id).await?;
+        let (current, _) = browsers.session(id, 3).await?;
         let other = browsers.clone();
         let reset = tokio::spawn(async move { other.reset().await });
         tokio::time::timeout(Duration::from_secs(5), disposing.acquire_many(2)).await??.forget();
-        let opening = browsers.session(id);
+        let opening = browsers.session(id, 3);
         tokio::pin!(opening);
         assert!(futures::poll!(&mut opening).is_pending());
         assert!(browsers.barrier.try_lock().is_err());
@@ -1207,13 +1245,13 @@ mod tests {
         // race against the asynchronous disposal task.
         browsers.suspend();
         browsers.resume();
-        let (replacement, _) = browsers.session(id).await?;
+        let (replacement, _) = browsers.session(id, 3).await?;
         assert_ne!(replacement.id, fresh.id);
         tokio::time::timeout(Duration::from_secs(5), disposing.acquire()).await??.forget();
         resume.add_permits(1);
         assert_eq!(browsers.existing(id).await?.id, replacement.id);
         browsers.suspend();
-        assert!(browsers.session(id).await.is_err());
+        assert!(browsers.session(id, 3).await.is_err());
         resume.add_permits(1);
         tokio::time::timeout(Duration::from_secs(5), replacement.wait_closed()).await?;
         assert_eq!(sibling.existing(id).await?.id, independent.id);
@@ -1300,11 +1338,39 @@ mod tests {
     }
 
     #[test]
+    fn wait_policy_matches_schema_and_reports_requested_milliseconds() {
+        for (seconds, default) in [(1, 1000), (30, 10000), (600, 10000)] {
+            let spec =
+                specs_for_wait(seconds).into_iter().find(|s| s.function.name == "browser_wait").unwrap();
+            let schema = &spec.function.parameters["properties"]["timeout_ms"];
+            let limit = seconds * 1000;
+            assert_eq!(schema["maximum"], limit);
+            assert_eq!(schema["default"], default);
+            assert_eq!(
+                wait_arguments(&json!({"text":"a"}), seconds).unwrap().1,
+                Duration::from_millis(default)
+            );
+            assert_eq!(
+                wait_arguments(&json!({"gone":"a","timeout_ms":limit}), seconds).unwrap().1,
+                Duration::from_secs(seconds)
+            );
+            let error = wait_arguments(&json!({"text":"a","timeout_ms":limit + 1}), seconds).err().unwrap();
+            assert_eq!(
+                error.downcast_ref::<RuntimeFault>(),
+                Some(&RuntimeFault {
+                    code: "BROWSER_WAIT_LIMIT".into(),
+                    actual: Some(limit + 1),
+                    limit: Some(limit),
+                    unit: Some("ms".into()),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn wait_is_bounded_and_needs_a_condition() {
-        assert_eq!(wait_arguments(&json!({"text":"a"})).unwrap().1, Duration::from_secs(10));
-        assert_eq!(wait_arguments(&json!({"gone":"a","timeout_ms":30000})).unwrap().1, WAIT_MAX);
-        assert!(wait_arguments(&json!({"clear":true,"timeout_ms":0})).is_ok());
-        assert!(wait_arguments(&json!({"clear":true,"text":"ready","gone":"loading"})).is_ok());
+        assert!(wait_arguments(&json!({"clear":true,"timeout_ms":0}), 30).is_ok());
+        assert!(wait_arguments(&json!({"clear":true,"text":"ready","gone":"loading"}), 30).is_ok());
         for args in [
             json!({}),
             json!({"clear":false}),
@@ -1315,7 +1381,7 @@ mod tests {
             json!({"text":"a","timeout_ms":30001}),
             json!({"text":"a","timeout_ms":-1}),
         ] {
-            assert!(wait_arguments(&args).is_err(), "{args}");
+            assert!(wait_arguments(&args, 30).is_err(), "{args}");
         }
     }
 }

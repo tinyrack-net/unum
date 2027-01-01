@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: core}
+spec:
+  template:
+    spec:
+      containers:
+        - name: core
+          # Do not re-import the bucket or AWS credentials from unum-core.
+          # DATABASE_URL is still selected explicitly from that Secret.
+          envFrom: null
+          env:
+            - name: CORE_FILES_S3_BUCKET
+              $patch: delete
+            - {name: CORE_DATA_DIR, value: /data}
+          volumeMounts:
+            - {name: objects, mountPath: /data/objects}
+      volumes:
+        - name: objects
+          persistentVolumeClaim: {claimName: core-objects}

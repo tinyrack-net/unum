@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/setup_page.dart';
 
@@ -23,6 +24,8 @@ void main() {
         t.view.physicalSize = size;
         addTearDown(t.view.resetPhysicalSize);
         addTearDown(t.view.resetDevicePixelRatio);
+        final demo = Scenario.find('auth.setup')!.create();
+        addTearDown(demo.dispose);
         final key = GlobalKey();
         await t.pumpWidget(
           RepaintBoundary(
@@ -34,8 +37,7 @@ void main() {
               localizationsDelegates: appDelegates,
               theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
               home: SetupPage(
-                config: const CoreConfig(baseUrl: 'https://unum.example'),
-                localCode: 'test',
+                config: demo.config!,
                 status: ServerStatus.fromJson({
                   'name': 'Unum',
                   'version': 'test',
@@ -56,6 +58,8 @@ void main() {
         expect(Localizations.localeOf(context).languageCode, 'ko');
         expect(Theme.of(context).brightness, dark ? Brightness.dark : Brightness.light);
         final inputs = find.byType(EditableText);
+        await t.enterText(inputs.first, 'test');
+        await press(t, l.commonContinue);
         await t.enterText(inputs.first, 'test@example.test');
         for (final input in [inputs.at(1), inputs.last]) {
           await t.enterText(input, 'test-only');

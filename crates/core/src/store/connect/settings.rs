@@ -177,7 +177,7 @@ mod tests {
     #[tokio::test]
     async fn consent_is_global_durable_and_revision_bound() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&dir.path().join("settings.db"));
+        let url = unum_test_db::for_path(&dir.path().join("settings.db")).await?;
         let store = Store::new(Db::connect(&url).await?);
 
         assert_eq!(
@@ -223,7 +223,7 @@ mod tests {
 
     #[tokio::test]
     async fn cas_rechecks_direct_active_admin_even_after_preflight() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let id = store.create_session("desktop", None).await?.0.id;
         let save = |owner| store.save_connect_settings(true, 0, ORIGIN, POLICY, (owner, id));
         assert!(!save(Uuid::new_v4()).await?);
@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabling_revokes_only_unredeemed_invites_after_cas() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let actor = store.create_session("desktop", None).await?.0.id;
         let admin = (store.db.owner, actor);
         assert!(store.save_connect_settings(true, 0, ORIGIN, POLICY, admin).await?);
@@ -267,7 +267,7 @@ mod tests {
     #[tokio::test]
     async fn origin_change_revokes_central_state_without_promoting_paired_sessions() -> Result<()> {
         const NEXT: &str = "https://next.invalid";
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let pool = &store.db.pool;
         let admin = (store.db.owner, store.create_session("admin", None).await?.0.id);
         let phone = (store.db.owner, store.create_session("phone", None).await?.0.id);
@@ -275,15 +275,15 @@ mod tests {
         assert!(store.register_connect_device(phone.1, &"A".repeat(43), true, true).await?);
         let invite = store.issue_connect_invite(admin.1, now() + 120, true, true).await?.unwrap();
         for sql in [
-            "UPDATE connect_identity SET state='ready',sealed=zeroblob(64)",
-            "UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000058',sealed=zeroblob(60)",
+            "UPDATE connect_identity SET state='ready',sealed=decode(repeat('00',64),'hex')",
+            "UPDATE connect_registration SET generation='00000000-0000-4000-8000-000000000058',sealed=decode(repeat('00',60),'hex')",
             "INSERT INTO connect_remote_targets SELECT 'old','remote',owner_id FROM connect_devices",
             "INSERT INTO connect_delivery_targets SELECT 'old','push',owner_id FROM connect_devices",
             "INSERT INTO connect_remotes SELECT owner_id,session_id,fingerprint,'old','remote' FROM connect_devices",
-            "INSERT INTO connect_deliveries SELECT owner_id,session_id,fingerprint,'old','push',zeroblob(61) FROM connect_devices",
+            "INSERT INTO connect_deliveries SELECT owner_id,session_id,fingerprint,'old','push',decode(repeat('00',61),'hex') FROM connect_devices",
             "INSERT INTO push_targets SELECT 'old',name,owner_id,0,0 FROM sessions",
             "INSERT INTO push_targets SELECT 'old','orphan',owner_id,0,1 FROM connect_devices",
-            "INSERT INTO push_subscriptions SELECT owner_id,id,'old',name,100,0,zeroblob(96) FROM sessions WHERE name='admin'",
+            "INSERT INTO push_subscriptions SELECT owner_id,id,'old',name,100,0,decode(repeat('00',96),'hex') FROM sessions WHERE name='admin'",
             "INSERT INTO push_subscriptions SELECT owner_id,id,'old',name,100,1,NULL FROM sessions WHERE name='phone'",
         ] {
             sqlx::query(sql).execute(pool).await?;
@@ -331,7 +331,7 @@ mod tests {
 
     #[tokio::test]
     async fn origin_cas_rolls_back_every_write_when_identity_cannot_rotate() -> Result<()> {
-        let store = Store::new(Db::connect("sqlite::memory:").await?);
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let admin = (store.db.owner, store.create_session("admin", None).await?.0.id);
         let invite = store.issue_connect_invite(admin.1, now() + 120, false, true).await?.unwrap();
         sqlx::query("UPDATE connect_identity SET state='legacy'").execute(&store.db.pool).await?;

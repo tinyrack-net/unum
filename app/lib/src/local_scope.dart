@@ -13,6 +13,7 @@ String localScope(CoreConfig config, {String? accountId}) {
   final identity = accountId != null && accountId.trim().isNotEmpty
       ? ['account', accountId]
       : ['session', token];
-  final scope = ['unum-local-v1', CoreConfig.normalize(config.baseUrl), config.local, identity];
+  // Preserve the direct-login namespace; never inherit former host grants.
+  final scope = ['unum-local-v1', CoreConfig.normalize(config.baseUrl), false, identity];
   return sha256.convert(utf8.encode(jsonEncode(scope))).toString();
 }

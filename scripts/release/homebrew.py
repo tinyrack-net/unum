@@ -53,7 +53,7 @@ def generate(release, raw, tap):
 
   url "{base}{DARWIN}"
   name "Unum"
-  desc "Personal AI assistant with an optional local server"
+  desc "Personal AI assistant with an optional local execution environment"
   homepage "https://github.com/tinyrack-net/unum"
 
   depends_on arch: :arm64
@@ -69,7 +69,7 @@ end
     if all(prefix + suffix in hashes for suffix in LINUX):
         (tap / 'Formula').mkdir(parents=True, exist_ok=True)
         (tap / 'Formula/unum.rb').write_text(f'''class Unum < Formula
-  desc "Personal AI assistant with an optional local server"
+  desc "Personal AI assistant with an optional local execution environment"
   homepage "https://github.com/tinyrack-net/unum"
   version "{version}"
 
@@ -97,8 +97,7 @@ end
   end
 
   test do
-    assert_path_exists libexec/"web/index.html"
-    system libexec/"unum-server", "--version"
+    assert_path_exists bin/"unum"
     system libexec/"envd", "--version"
   end
 end

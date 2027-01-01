@@ -6,12 +6,17 @@ pub(super) fn initial_files() -> BTreeMap<String, String> {
     BTreeMap::from([("capsule.json".into(), r#"{"tools":{}}"#.into())])
 }
 
-fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
-    ensure!(
-        files.values().all(|v| v.len() <= 128 * 1024 && !v.contains('\0'))
-            && files.values().map(String::len).sum::<usize>() <= 1024 * 1024,
-        "file or capsule too large"
-    );
+// Source budget is independent of the escaped review card and worker IPC frame.
+// Charge paths and separators too, so even empty files consume budget.
+pub(super) const SOURCE_BYTES: usize = 2 * limits::MIB;
+
+pub(super) fn check_sources(files: &BTreeMap<String, String>) -> Result<()> {
+    let mut bytes = 0;
+    for (path, text) in files {
+        ensure!(!text.contains('\0'), "invalid file");
+        bytes += path.len() + text.len() + 6; // "path":"text",
+        unum_proto::runtime::RuntimeFault::check_bytes("CAPSULE_SOURCE_LIMIT", bytes, SOURCE_BYTES)?;
+    }
     Ok(())
 }
 
@@ -70,20 +75,17 @@ impl Snapshot {
 pub(super) fn manifest(files: &BTreeMap<String, String>) -> Result<BTreeMap<String, Value>> {
     let root: Value = serde_json::from_str(files.get("capsule.json").context("missing capsule.json")?)
         .context("invalid capsule.json")?;
+    ensure!(root.get("database").is_none_or(Value::is_boolean), "capsule.json database must be a boolean");
     if let Some(permissions) = root.get("permissions") {
         super::access::Requests::deserialize(permissions).context("invalid capsule.json permissions")?;
     }
-    let tools: BTreeMap<String, Value> =
-        serde_json::from_value(root["tools"].clone()).context("expected capsule.json tools map")?;
-    ensure!(tools.len() <= 32, "too many tools (max 32)");
-    Ok(tools)
+    serde_json::from_value(root["tools"].clone()).context("expected capsule.json tools map")
 }
 pub(super) fn definition(files: &BTreeMap<String, String>, name: &str, value: Value) -> Result<Definition> {
     ensure!(ident(name), "invalid tool name");
     let d: Definition = serde_json::from_value(value)?;
     ensure!(
-        d.calls.len() <= 32
-            && d.description.len() <= 1024
+        d.description.len() <= 1024
             && d.input_schema["type"] == "object"
             && d.input_schema.to_string().len() <= 8192,
         "expected description and object inputSchema"
@@ -132,7 +134,7 @@ impl Definition {
         );
         if !validate {
             code.push_str(
-                "return fn(args,{storage,files,fetch,console,tools,browser,DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
+                "return fn(args,{storage,files,fetch,console,tools,browser,DB,db:DB,net:capsuleNet,vault:capsuleVault,permissions:capsulePermissions});",
             );
         }
         let tests = match d.tests {
@@ -157,9 +159,9 @@ impl Snapshot {
     }
     async fn validate(&self, r: &Resources) -> Result<Value> {
         let mut errors = BTreeMap::new();
-        for name in manifest(&self.files)?.keys() {
+        for (name, raw) in manifest(&self.files)? {
             let check = async {
-                let script = self.script(Some(name), &Value::Null, true)?;
+                let script = definition(&self.files, &name, raw)?.script(&self.files, &Value::Null, true)?;
                 for call in &script.calls {
                     ensure!(
                         crate::host_features::capsule_callable(call),
@@ -168,7 +170,7 @@ impl Snapshot {
                     );
                 }
                 let req = serde_json::from_value(json!({"code":script.code,"modules":self.modules()}))?;
-                let WorkerMessage::Done(out) = Worker::start(req).await?.next().await? else {
+                let WorkerMessage::Done(out) = Worker::start(req, &r.control).await?.next().await? else {
                     bail!("unexpected call")
                 };
                 if let Some(e) = out.error {
@@ -178,7 +180,7 @@ impl Snapshot {
             }
             .await;
             if let Err(e) = check {
-                errors.insert(name.clone(), format!("{e:#}"));
+                errors.insert(name, format!("{e:#}"));
             }
         }
         // Reported apart from the tools, which keep working without it.
@@ -200,7 +202,6 @@ impl Resources {
         if let Some(src) = s.files.get("capsule.json") {
             ensure!(!files.contains_key("capsule.json"), "read-only manifest");
             files.insert("capsule.json".into(), src.clone());
-            ensure!(files.len() <= 128, "too many files");
             for p in files.keys() {
                 ensure!(
                     path(p)? == p && !p.match_indices('/').any(|(i, _)| files.contains_key(&p[..i])),
@@ -247,6 +248,8 @@ impl Resources {
         let mut pins = BTreeMap::new();
         let mut todo = script.calls.clone();
         let mut scripts = vec![script];
+        // Unlike the root manifest, dependencies can span many source maps.
+        let mut dependency_bytes = 0;
         while let Some(target) = todo.pop() {
             let Some((name, entry)) = target.strip_prefix("capsule__").and_then(|s| s.split_once("__"))
             else {
@@ -255,9 +258,14 @@ impl Resources {
             if pins.contains_key(&target) {
                 continue;
             }
-            ensure!(pins.len() < 32, "too many capsule dependencies");
             let dependency = self.snapshot(name).await?;
             let child = dependency.script(Some(entry), &Value::Null, true)?;
+            dependency_bytes += serde_json::to_vec(&child)?.len();
+            unum_proto::runtime::RuntimeFault::check_bytes(
+                "DEPENDENCY_LIMIT",
+                dependency_bytes,
+                16 * limits::MIB,
+            )?;
             todo.extend(child.calls.iter().cloned());
             scripts.push(child);
             let digest = dependency.digest(Some(entry))?;
@@ -359,18 +367,11 @@ impl Resources {
         if let Some(revision) = args.get("revision") {
             ensure!(revision.as_i64() == Some(s.revision), "stale revision");
         }
-        s.files.remove(p);
-        if let Some(src) = &content {
-            ensure!(
-                src.len() <= 128 * 1024
-                    && !src.contains('\0')
-                    && s.files.len() < 128
-                    && s.files.values().map(String::len).sum::<usize>() + src.len() <= 1024 * 1024,
-                "file or capsule too large"
-            );
-        }
         if let Some(src) = content {
             s.files.insert(p.to_owned(), src);
+            check_sources(&s.files)?;
+        } else {
+            s.files.remove(p);
         }
         Ok(())
     }
@@ -390,4 +391,33 @@ pub(super) fn view_tools(files: &BTreeMap<String, String>) -> Result<Vec<String>
     }
     refresh::declaration(files).context("invalid refresh in capsule.json")?;
     Ok(names)
+}
+
+#[tokio::test]
+async fn review_pins_many_tools_once_even_with_a_back_edge() -> Result<()> {
+    let r = Resources::memory().await?;
+    r.manage("capsule_create", &json!({"capsule":"many"})).await?;
+    let mut tools = json!({});
+    let mut calls = Vec::new();
+    for i in 0..33 {
+        tools[format!("t{i}")] = json!({"description":"test","entry":"tool.js",
+            "inputSchema":{"type":"object"},"calls":["capsule__many__root"]});
+        calls.push(format!("capsule__many__t{i}"));
+    }
+    tools["root"] = json!({"description":"entry","entry":"tool.js","inputSchema":{"type":"object"},
+        "calls":calls,"read":vec!["a";33],"write":vec!["b";17],
+        "fetch":vec![json!({"url":"https://example.org","methods":["GET"]});9]});
+    for (path, content) in
+        [("tool.js", "export default ()=>1".to_owned()), ("capsule.json", json!({"tools":tools}).to_string())]
+    {
+        r.manage("capsule_write", &json!({"capsule":"many","path":path,"content":content})).await?;
+    }
+    let snapshot = r.snapshot("many").await?;
+    let script = snapshot.script(Some("root"), &json!({}), false)?;
+    assert_eq!((script.read.len(), script.write.len(), script.fetch.len()), (33, 17, 9));
+    let review = r.review(&snapshot, Some("root"), script).await?;
+    assert_eq!(review.pins.len(), 34);
+    assert!(calls.iter().all(|name| review.pins.contains_key(name)));
+    assert_eq!(review.scripts.len(), 35);
+    Ok(())
 }

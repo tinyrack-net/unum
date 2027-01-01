@@ -224,6 +224,7 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
   void _shutdown() {
     widget.refresh?.pageStatus.removeListener(_announce);
     _watch?.cancel();
+    _bridge.shutdown();
     super._shutdown();
   }
 
@@ -248,11 +249,14 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
 
   @override
   Future<void> _message(String data) async {
+    if (_watch == null) return _stop();
+    final packet = data == 'loaded' || data == 'refresh' ? null : jsonDecode(data);
+    final stream = packet is List && packet.length == 3;
     if (_window.elapsed.inSeconds >= 10) {
       _window.reset();
       _calls = 0;
     }
-    if (_watch == null || ++_calls > 60) return _stop();
+    if (!stream && ++_calls > 60) return _stop();
     if (data == 'loaded') {
       if (_loaded) return _stop();
       _loaded = true;
@@ -268,8 +272,7 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
     }
     if (_busy) return _stop();
     _busy = true;
-    final packet = jsonDecode(data);
-    if (packet is! List || packet.length != 5 || packet.first != ++_sequence) return _stop();
+    if (!stream && (packet is! List || packet.length != 5 || packet.first != ++_sequence)) return _stop();
     final reply = await _bridge.request(packet);
     _busy = false;
     await _reply(jsonEncode(reply));

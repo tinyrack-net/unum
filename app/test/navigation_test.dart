@@ -62,6 +62,7 @@ class _Session extends AppSession {
           'status': 'active',
         },
         '/api/admin/users' => [],
+        '/api/admin/resources' => {'revision': 1, 'settings': [], 'recent': []},
         '/api/browser/profiles' => [
           {'id': 'default', 'name': 'default', 'description': '', 'logins': []},
         ],
@@ -757,7 +758,6 @@ void main() {
       ];
       Future<(_Session, GoRouter)> open(WidgetTester t, String path, {bool developer = true}) async {
         t.view.devicePixelRatio = 1;
-        // Tall enough for the lazy desktop sidebar to build its last group.
         t.view.physicalSize = Size(width, width < 600 ? 844 : 1400);
         addTearDown(t.view.reset);
         final session = _Session()
@@ -795,8 +795,16 @@ void main() {
         await t.pumpAndSettle();
         expect(router.state.uri.path, list);
         if (width >= 600) {
+          // The last group may not be built until the lazy sidebar scrolls.
+          final sidebar = find.byType(SettingsCategoryList);
+          await t.scrollUntilVisible(
+            find.descendant(of: sidebar, matching: find.text('Developer options')),
+            240,
+            scrollable: find.descendant(of: sidebar, matching: find.byType(Scrollable)).first,
+          );
+          await t.pumpAndSettle();
           final rows = t.widgetList<TRNavigationRow>(
-            find.descendant(of: find.byType(SettingsCategoryList), matching: find.byType(TRNavigationRow)),
+            find.descendant(of: sidebar, matching: find.byType(TRNavigationRow)),
           );
           expect(rows.where((r) => r.selected).map((r) => (r.label as Text).data), ['Developer options']);
           expect(rows.map((r) => (r.label as Text).data), isNot(contains('Prompts')));
@@ -1023,7 +1031,7 @@ void main() {
           expect(t.widget<SettingsCategoryPage>(find.byType(SettingsCategoryPage)).category, c);
           checkHeaderActions(url);
           final expected = switch (c) {
-            SettingsCategory.instructions => Editing,
+            SettingsCategory.instructions || SettingsCategory.resources => Editing,
             SettingsCategory.agents => Collection,
             SettingsCategory.files || SettingsCategory.archive => Preferences,
             SettingsCategory.about => Information,

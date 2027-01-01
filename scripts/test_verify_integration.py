@@ -84,7 +84,7 @@ class Orchestration(unittest.TestCase):
 
     def test_image_cleanup_matches_mixed_build_even_with_repeats(self):
         for names, images in [
-            (['queue', 'external', 'vault'], ['server']),
+            (['queue', 'external', 'vault'], ['server', 'test-module']),
             (['ui-mcp', 'ui-tour'], ['server', 'test-envd']),
             (['browser', 'queue', 'browser'], ['server', 'browser', 'test-module']),
             (['e2e', 'ui-browser', 'browser'], ['server', 'browser', 'test-envd', 'test-module']),

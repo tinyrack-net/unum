@@ -20,7 +20,7 @@ from integration_build import prerequisites
 from integration_stack import stack
 from integration_resources import describe, image_services
 from integration_suites import ORDER, SUITES, command, unsupported
-from verify_host import setup
+from verify_host import setup, postgres_fixture
 from verify_lock import file_lock
 
 
@@ -168,6 +168,8 @@ def execute(names, full, limit):
 
         def prepare(steps, log):
             for cwd, argv, extra in steps:
+                if argv[:2] == ['cargo', 'test']:
+                    argv = postgres_fixture(argv, env)
                 invoke(argv, cwd, {**env, **extra}, log)
 
         # Repeated Windows tests share one output bundle. Android uses its own snapshot.

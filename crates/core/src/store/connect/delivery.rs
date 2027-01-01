@@ -121,16 +121,13 @@ impl Store {
         let device = delivery.device_id;
         let mut tx = self.db.pool.begin().await?;
         // Serialize against permission updates, account disable and logout.
-        let live = sqlx::query(if self.db.sqlite {
-            concat!("SELECT d.session_id FROM connect_devices d", live_device!())
-        } else {
-            concat!("SELECT d.session_id FROM connect_devices d", live_device!(), " FOR SHARE")
-        })
-        .bind(owner.to_string())
-        .bind(session.to_string())
-        .bind(fingerprint)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let live =
+            sqlx::query(concat!("SELECT d.session_id FROM connect_devices d", live_device!(), " FOR SHARE"))
+                .bind(owner.to_string())
+                .bind(session.to_string())
+                .bind(fingerprint)
+                .fetch_optional(&mut *tx)
+                .await?;
         if live.is_none() {
             return Ok(false);
         }
@@ -180,18 +177,12 @@ impl Store {
         }
         let owner = self.db.owner;
         let mut tx = self.db.pool.begin().await?;
-        macro_rules! read_delivery {
-            ($lock:literal) => {
-                concat!(
-                    "SELECT k.device_id,k.sealed FROM connect_deliveries k JOIN connect_devices d
-                     ON k.session_id=d.session_id AND k.owner_id=d.owner_id AND k.fingerprint=d.fingerprint",
-                    live_device!(),
-                    " AND k.server_id=$4",
-                    $lock
-                )
-            };
-        }
-        let sql = if self.db.sqlite { read_delivery!("") } else { read_delivery!(" FOR SHARE") };
+        let sql = concat!(
+            "SELECT k.device_id,k.sealed FROM connect_deliveries k JOIN connect_devices d
+             ON k.session_id=d.session_id AND k.owner_id=d.owner_id AND k.fingerprint=d.fingerprint",
+            live_device!(),
+            " AND k.server_id=$4 FOR SHARE"
+        );
         let Some(row) = sqlx::query(sql)
             .bind(owner.to_string())
             .bind(session.to_string())
@@ -241,7 +232,8 @@ mod tests {
 
     async fn fixture() -> Result<(tempfile::TempDir, Store, Uuid, String)> {
         let dir = tempfile::tempdir()?;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("delivery.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("delivery.db")).await?).await?);
         let id = store.create_session("phone", None).await?.0.id;
         let fp = URL_SAFE_NO_PAD.encode([3; 32]);
         assert!(store.register_connect_device(id, &fp, true, false).await?);
@@ -264,7 +256,8 @@ mod tests {
         assert!(store.load_connect_delivery(id, &wrong, server, &protector).await?.is_none());
         assert!(store.load_connect_delivery(id, &fp, Uuid::new_v4(), &protector).await?.is_none());
         store.db.pool.close().await;
-        let store = Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("delivery.db"))).await?);
+        let store =
+            Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("delivery.db")).await?).await?);
         let restored =
             store.load_connect_delivery(id, &fp, server, &DeliveryProtector::new(&[1; 32])?).await?.unwrap();
         assert_eq!(restored.device_id, delivery.device_id);

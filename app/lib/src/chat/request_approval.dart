@@ -109,6 +109,8 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
         target: env,
         description: l.approvalShellAccess,
       );
+    case 'time_now':
+      return _ApprovalDecision(l.promptVariable('time_now'), l.reviewTool);
     case 'env_list':
       return _ApprovalDecision(l.requestListWorkspaces, l.settingsEnvironments, target: env);
     case 'read':
@@ -286,6 +288,8 @@ _ApprovalDecision _approvalDecision(AppLocalizations l, ApprovalRequest request)
     case 'browser_fill_secret':
     case 'browser_enter_code':
       return _ApprovalDecision(label, l.settingsBrowser, target: tool == 'browser_open' ? host : null);
+    case 'net':
+      return _ApprovalDecision(l.approvalRequestNetwork, l.sourceNetwork, description: l.approvalExternal);
     case 'fetch':
       final method = a.containsKey('method') ? a['method'] : 'GET';
       final valid = const {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'}.contains(method);
@@ -524,18 +528,34 @@ class _ApprovalCard extends StatelessWidget {
     // if a historical client advertises an obsolete repeat flag.
     final shell = tool == 'env_exec' || tool == 'shell';
     final browser = tool.startsWith('browser_') && args is Map && _approvalHost(args['origin']) != null;
-    final scoped = !shell && !browser && (request.rememberChat || request.rememberService);
+    final subject = request.subject;
+    final origin = switch ((tool, args)) {
+      ('net' || 'fetch', {'origin': final String origin}) => origin,
+      _ => null,
+    };
+    final always = request.rememberTool && subject != null;
+    final scoped = !shell && !browser && (request.rememberChat || request.rememberService || always);
     // Consent to run files covers this chat, so repeated fixes stay unattended.
     final chatFirst = tool == 'file_preview' && scoped && request.rememberChat;
+    final owner = switch (subject) {
+      ApprovalSubject(agentName: final String name) => l.approvalForAgent(name),
+      ApprovalSubject(:final id) => l.approvalForCapsule(id),
+      null => null,
+    };
     final description = [
-      if (decision.description case final text? when text.isNotEmpty) text,
-      if (chatFirst) l.approvalRunFileChat else if (scoped) l.approvalRepeat,
+      if ((!scoped || decision.route != null) && owner != null) owner,
+      if (decision.description case final text? when text.isNotEmpty && !(scoped && origin != null)) text,
+      if (scoped && origin != null) l.approvalOriginScope(origin),
+      if (scoped && always && subject.agentName == null) l.approvalCapsuleStanding,
+      if (chatFirst) l.approvalRunFileChat else if (scoped && origin == null) l.approvalRepeat,
     ];
     final facts = ActionFacts(tool: tool, arguments: args);
     return TRChatRequestCard(
       icon: describeAction(tool, args, messages: l).icon,
       intent: AppAction.request(destructive: decision.danger, sensitive: true),
-      eyebrow: browser
+      eyebrow: scoped && owner != null && decision.route == null
+          ? owner
+          : browser
           ? _approvalHost(args['origin'])
           : decision.route != null ||
                 const {
@@ -549,7 +569,9 @@ class _ApprovalCard extends StatelessWidget {
           ? decision.context
           : decision.target ?? decision.context,
       title: !pending
-          ? decision.resolved
+          ? scoped && owner != null
+                ? '$owner · ${decision.resolved}'
+                : decision.resolved
           : decision.question ??
                 switch (tool) {
                   'env_read_file' || 'read' || 'file_read' => l.approvalAskRead,
@@ -568,8 +590,10 @@ class _ApprovalCard extends StatelessWidget {
       description: description.isEmpty ? null : description.join('\n'),
       resolvedLabel: pending ? null : _resolved(l, state, approvals: true),
       resolvedIcon: state is RequestApproved ? LucideIcons.check : LucideIcons.ban,
-      body: !pending
+      body: !pending || (scoped && args is Map && args.isEmpty && decision.route == null)
           ? null
+          : scoped && origin != null && args is Map && args['operation'] is String
+          ? AppText.selectableDetail('${args['operation']} · $origin')
           : browser
           ? _browserFacts(l, tool, args)
           : tool == 'file_preview'
@@ -617,11 +641,19 @@ class _ApprovalCard extends StatelessWidget {
                 TRMenuItem(onPressed: () => responder.approve(id), child: Text(l.requestAllowOnce))
               else if (request.rememberChat)
                 TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.messageSquare),
                   onPressed: () => responder.approve(id, scope: ApprovalScope.chat),
-                  child: Text(l.requestAllowThisActionInThisChat),
+                  child: Text(origin == null ? l.requestAllowThisActionInThisChat : l.requestAllowInThisChat),
+                ),
+              if (always)
+                TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.shieldCheck),
+                  onPressed: () => responder.approve(id, scope: ApprovalScope.tool),
+                  child: Text(origin == null ? l.approvalAlwaysTool : l.approvalAlwaysOrigin),
                 ),
               if (request.rememberService)
                 TRMenuItem(
+                  leadingIcon: const Icon(LucideIcons.shieldCheck),
                   onPressed: () => responder.approve(id, scope: ApprovalScope.service),
                   child: Text(l.requestAlwaysAllowThisReadOnThisService),
                 ),

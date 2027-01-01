@@ -362,19 +362,11 @@ impl Store {
             return Ok(None);
         };
         let owner: String = invite.try_get("owner_id")?;
-        // SQLite already holds the writer lock. On PostgreSQL serialize with
-        // logout and account disable until the new session has been committed.
-
-        let Some(approver) = sqlx::query(if self.db.sqlite {
+        // Serialize with logout and account disable until the new session is committed.
+        let Some(approver) = sqlx::query(
             "SELECT s.identity_hash FROM accounts a JOIN sessions s ON s.owner_id=a.id
-            WHERE a.id=$1 AND s.id=$2 AND a.status='active'"
-        } else {
-            concat!(
-                "SELECT s.identity_hash FROM accounts a JOIN sessions s ON s.owner_id=a.id
-            WHERE a.id=$1 AND s.id=$2 AND a.status='active'",
-                " FOR SHARE"
-            )
-        })
+            WHERE a.id=$1 AND s.id=$2 AND a.status='active' FOR SHARE",
+        )
         .bind(&owner)
         .bind(invite.try_get::<String, _>("approver_id")?)
         .fetch_optional(&mut *tx)
@@ -434,7 +426,7 @@ mod tests {
 
     async fn fixture() -> Result<(tempfile::TempDir, Store, Uuid)> {
         let dir = tempfile::tempdir()?;
-        let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("connect.db"))).await?;
+        let db = Db::connect(&unum_test_db::for_path(&dir.path().join("connect.db")).await?).await?;
         let store = Store::new(db);
         let (approver, _) = store.create_session("desktop", Some(sha256("test identity"))).await?;
         Ok((dir, store, approver.id))

@@ -1251,7 +1251,7 @@ class _StepGroup extends StatelessWidget {
             ?count,
             if (runs.isNotEmpty) count == null ? l.agentsSummary(finished) : l.chatAgentCount(finished),
           ].join(' · ');
-    return TRChatToolDisclosure(
+    final disclosure = TRChatToolDisclosure(
       compact: true,
       pinnedInset: pinnedInset,
       joinBefore: joinBefore,
@@ -1280,6 +1280,15 @@ class _StepGroup extends StatelessWidget {
           return _ToolHistory(rows: rows, row: row);
         },
       ),
+    );
+    // A disabled SelectionContainer excludes labels from copies but does not
+    // stop the ancestor SelectionArea from starting a selection in a nearby
+    // message. Claim mouse drags only, leaving taps, touch and details intact.
+    return GestureDetector(
+      excludeFromSemantics: true,
+      supportedDevices: const {PointerDeviceKind.mouse},
+      onPanStart: open ? null : (_) {},
+      child: disclosure,
     );
   }
 }

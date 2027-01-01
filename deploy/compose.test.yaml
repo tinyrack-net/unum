@@ -4,7 +4,8 @@
 services:
   core:
     # scripts/test.sh targets core explicitly; --wait checks health.
-    depends_on: [browser]
+    depends_on:
+      browser: {condition: service_started}
     extra_hosts: ["host.docker.internal:host-gateway"]
   browser:
     extra_hosts: ["host.docker.internal:host-gateway"]

@@ -161,6 +161,7 @@ pub fn router(app: Arc<crate::App>) -> Router {
         .route("/capsules/{name}/access", get(capsule_access).put(set_capsule_access))
         .route("/capsules/{name}/permissions", put(pod_permission))
         .route("/capsules/{name}/browser", get(pod_browser).post(pod_browser_http))
+        .route("/capsules/{name}/browser/stream", post(pod_browser_stream))
         .route("/capsules/{name}/http", post(pod_http))
         .route("/capsules/{name}/refresh", post(start_refresh).get(refresh_status).delete(cancel_refresh))
         .route("/capsules/{name}/run", post(run_pod))
@@ -592,6 +593,7 @@ async fn login(
 async fn logout(Extension(app): Extension<AppState>, Authed(s): Authed) -> Result<StatusCode, ApiError> {
     app.store.delete_session(s.id).await?;
     app.diagnostics.set(s.id, false);
+    app.runtime.deliveries.revoke(app.owner, s.id);
     app.devices.drop_session(s.id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -654,6 +656,7 @@ async fn delete_session(
 ) -> Result<StatusCode, ApiError> {
     if app.store.delete_session(id).await? {
         app.diagnostics.set(id, false);
+        app.runtime.deliveries.revoke(app.owner, id);
         app.devices.drop_session(id);
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -2131,16 +2134,27 @@ async fn pod_browser(
 
 async fn pod_browser_http(
     Extension(app): Extension<AppState>,
-    _: Authed,
+    Authed(session): Authed,
     Path(id): Path<String>,
-    Json(input): Json<unum_proto::pods::PodHttpInput>,
-) -> ApiResult<unum_proto::pods::PodHttpOutput> {
-    Ok(Json(
-        app.runtime
-            .pod_http(&app, &id, input, crate::runtime::pods::Access::Browser)
-            .await
-            .map_err(pod_error)?,
-    ))
+    Json(input): Json<unum_proto::pods::PodBridgeInput>,
+) -> Result<Response, ApiError> {
+    let output = Box::pin(app.runtime.browser_http(&app, session.id, &id, input)).await.map_err(pod_error)?;
+    Ok(([("cache-control", "no-store")], Json(output)).into_response())
+}
+async fn pod_browser_stream(
+    Extension(app): Extension<AppState>,
+    Authed(session): Authed,
+    Path(id): Path<String>,
+    Json(input): Json<unum_proto::pods::PodStreamRequest>,
+) -> Result<Response, ApiError> {
+    let reply = app.runtime.deliveries.pull(&app, session.id, &id, input).await.map_err(|e| {
+        if e.is::<crate::runtime::pods::Changed>() {
+            pod_error(e)
+        } else {
+            ApiError::new(StatusCode::BAD_GATEWAY, "Response stream unavailable")
+        }
+    })?;
+    Ok(([("cache-control", "no-store")], Json(reply)).into_response())
 }
 
 async fn pod_http(
@@ -2262,12 +2276,27 @@ async fn upload_attachment(
     axum::extract::Query(q): axum::extract::Query<UploadQuery>,
     data: axum::body::Bytes,
 ) -> ApiResult<unum_proto::client::Attachment> {
-    app.attachments
-        .upload(&q.name, data.to_vec())
-        .await
-        .map(Json)
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+    app.attachments.upload(&q.name, data.to_vec()).await.map(Json).map_err(upload_error)
 }
+
+fn upload_error(error: anyhow::Error) -> ApiError {
+    match error.downcast_ref::<crate::attachments::InvalidUpload>() {
+        Some(input) => ApiError::new(StatusCode::BAD_REQUEST, input),
+        None => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "File upload failed."),
+    }
+}
+
+#[test]
+fn upload_errors_only_expose_input_validation() {
+    let invalid = crate::attachments::InvalidUpload("The file is empty.".into());
+    let error = upload_error(invalid.into());
+    assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    assert_eq!(error.1, "The file is empty.");
+    let error = upload_error(anyhow::anyhow!("private database diagnostic"));
+    assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.1, "File upload failed.");
+}
+
 async fn download_attachment(
     Extension(app): Extension<AppState>,
     _: Authed,
@@ -3267,7 +3296,7 @@ mod session_tests {
 
     #[tokio::test]
     async fn missing_session_is_not_a_store_outage() -> anyhow::Result<()> {
-        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let (session, token) = store.create_session("test", None).await?;
         assert!(matches!(Authed::required(&store, Some(&token)).await, Ok(Authed(s)) if s.id == session.id));
         store.delete_session(session.id).await?;
@@ -3294,9 +3323,11 @@ mod session_tests {
 
     #[tokio::test]
     async fn unreadable_session_is_not_expired() -> anyhow::Result<()> {
-        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let (_, token) = store.create_session("test", None).await?;
-        sqlx::query("UPDATE sessions SET last_seen = 'invalid'").execute(&store.db.pool).await?;
+        sqlx::query("ALTER TABLE sessions ALTER COLUMN last_seen TYPE text USING 'invalid'::text")
+            .execute(&store.db.pool)
+            .await?;
         assert_unavailable(&store, &token).await;
         Ok(())
     }

@@ -1,8 +1,7 @@
 //! Transcript search over `conversation_entries.search_text`: lowercased user
 //! and assistant text, never tool payloads, summaries or model history.
-//! SQLite narrows terms of three or more characters through a trigram FTS5
-//! index and Postgres through pg_trgm. Shorter terms (e.g. two Korean
-//! syllables) fall back to a substring scan of the extracted text.
+//! PostgreSQL can use pg_trgm for longer terms. Short terms (e.g. two
+//! Korean syllables) fall back to a substring scan of the extracted text.
 use crate::db::Db;
 use anyhow::Result;
 use futures::TryStreamExt;
@@ -44,37 +43,14 @@ impl MessageText {
 /// [`MessageText::matching`].
 pub(crate) fn candidates(db: &Db, terms: &[&str], first: usize) -> (String, Vec<String>) {
     let mut binds = vec![db.owner.to_string()];
-    let next = |binds: &Vec<String>| format!("${}", first + binds.len());
-    let mut parts = vec![];
-    if db.sqlite {
-        let long: Vec<_> = terms
-            .iter()
-            .filter(|t| t.chars().count() >= 3)
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        if long.is_empty() {
-            parts.push("e.stream='items' AND e.search_text<>''".to_string());
-        } else {
-            parts.push(format!(
-                "e.search_id IN (SELECT rowid FROM conversation_search WHERE conversation_search MATCH {})",
-                next(&binds)
-            ));
-            binds.push(long.join(" AND "));
-        }
-        for t in terms {
-            parts.push(format!("instr(e.search_text,{})>0", next(&binds)));
-            binds.push(t.to_string());
-        }
-    } else {
-        parts.push("e.stream='items' AND e.search_text<>''".to_string());
-        for t in terms {
-            parts.push(format!("e.search_text LIKE {} ESCAPE '!'", next(&binds)));
-            binds.push(format!("%{}%", t.replace('!', "!!").replace('%', "!%").replace('_', "!_")));
-        }
+    let mut parts = vec!["e.search_text<>''".to_string()];
+    for t in terms {
+        parts.push(format!("e.search_text LIKE ${} ESCAPE '!'", first + binds.len()));
+        binds.push(format!("%{}%", t.replace('!', "!!").replace('%', "!%").replace('_', "!_")));
     }
     (
         format!(
-            "(e.owner_id=${first} AND ((e.stream='items' AND e.search_text IS NULL) OR ({})))",
+            "(e.owner_id=${first} AND e.stream='items' AND (e.search_text IS NULL OR ({})))",
             parts.join(" AND ")
         ),
         binds,
@@ -190,7 +166,7 @@ mod tests {
 
     #[tokio::test]
     async fn index_follows_writes_rewrites_backfill_and_deletion() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("t", None).await?;
         c.with(|st| {
@@ -230,7 +206,9 @@ mod tests {
         assert_eq!(backfill(&db).await?, 0);
         assert_eq!(found(&db, &["capsule"]).await?, [1]);
         let indexed: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM conversation_search").fetch_one(&db.pool).await?;
+            sqlx::query_scalar("SELECT count(*) FROM conversation_entries WHERE search_text<>''")
+                .fetch_one(&db.pool)
+                .await?;
         assert_eq!(indexed, 3);
         // A replaced entry drops its old text from the index.
         sqlx::query(r#"UPDATE conversation_entries SET payload='{"type":"assistant","text":"x"}',search_text='x' WHERE position=1 AND stream='items'"#)
@@ -239,7 +217,9 @@ mod tests {
         assert!(found(&db, &["capsule"]).await?.is_empty());
         assert!(chats.delete(c.id).await?);
         let indexed: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM conversation_search").fetch_one(&db.pool).await?;
+            sqlx::query_scalar("SELECT count(*) FROM conversation_entries WHERE search_text<>''")
+                .fetch_one(&db.pool)
+                .await?;
         assert_eq!(indexed, 0);
         Ok(())
     }

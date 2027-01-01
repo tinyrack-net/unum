@@ -91,7 +91,7 @@ fn only_permissions_and_attendance_limit_instruction_tools() {
 #[tokio::test]
 async fn instruction_edits_compare_revisions() -> Result<()> {
     use crate::store::{Store, instructions_revision};
-    let store = Store::new(Db::connect("sqlite::memory:").await?);
+    let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
     let initial = Instructions { content: "Be brief.".into(), agent_edit: true, ..Default::default() };
     store.set_instructions(&initial).await?;
     let stale = instructions_revision("Be brief.");
@@ -130,7 +130,7 @@ async fn instruction_edits_compare_revisions() -> Result<()> {
 
 #[tokio::test]
 async fn scopes_and_revisions() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES($2,$1,'test','env','/',0,0)")
         .bind(id.to_string())

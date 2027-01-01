@@ -36,7 +36,7 @@ Future<_Api> _open(WidgetTester t, {bool accountsOnly = false}) async {
     'source_revision': 2,
     'revision': 123,
     'tools': {'first': 'allow', 'second': 'ask'},
-    'network': {'https://a.example': 'ask', 'https://b.example': 'ask'},
+    'network': {'https://a.example': 'inherit', 'https://b.example': 'ask'},
     'credentials': accountsOnly
         ? {
             'report': {
@@ -91,7 +91,7 @@ void main() {
     final access = api.writes.single;
     expect(access.tools, {'first': CapsuleDecision.deny, 'second': CapsuleDecision.deny});
     expect(access.network, {
-      'https://a.example': CapsuleDecision.ask,
+      'https://a.example': CapsuleDecision.inherit,
       'https://b.example': CapsuleDecision.ask,
     });
     expect((access.sourceRevision, access.accessToken), (2, 123));
@@ -99,9 +99,32 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(SettingsPage), findsNothing);
   });
+  testWidgets('inherit round-trips and bulk reset only clears the selected group', (t) async {
+    final api = await _open(t);
+    final l = lookupAppLocalizations(const Locale('en'));
+    expect(find.text(l.capsuleAccessInheritHint), findsOneWidget);
+    expect(find.text(l.capsuleAccessInheritGlobal), findsOneWidget);
+    expect(find.text(l.capsuleAccessRuleSummary(1, 1)), findsOneWidget);
+    expect(_editor(t).dirty, isFalse);
+    await t.tap(find.byKey(ValueKey('all:${l.sourceNetwork}')));
+    await t.pumpAndSettle();
+    await t.tap(find.text(l.capsuleAccessInheritGlobal).hitTestable());
+    await t.pumpAndSettle();
+    expect(api.writes, isEmpty);
+    expect(find.text(l.capsuleAccessRuleSummary(2, 0)), findsOneWidget);
+    expect(find.text(l.capsuleAccessRuleSummary(0, 2)), findsOneWidget);
+    _editor(t).onSave!();
+    await t.pump();
+    final access = api.writes.single;
+    expect(access.toJson()['network'], {'https://a.example': 'inherit', 'https://b.example': 'inherit'});
+    expect(access.toJson()['tools'], {'first': 'allow', 'second': 'ask'});
+    api.result.complete(access);
+    await t.pumpAndSettle();
+  });
   testWidgets('accounts only: unbinding protects exit, conflict cannot replay', (t) async {
     final api = await _open(t, accountsOnly: true);
     expect(find.byType(TRSelect<CapsuleDecision>), findsNothing);
+    expect(find.text(lookupAppLocalizations(const Locale('en')).capsuleAccessInheritHint), findsNothing);
     t.widget<TRSelect<String>>(find.byType(TRSelect<String>)).onValueChange!('');
     await t.pumpAndSettle();
     await t.binding.handlePopRoute();
@@ -117,5 +140,9 @@ void main() {
     expect(_editor(t).onSave, isNull);
     save();
     expect(api.writes.single.credentials['report']!.id, isNull);
+    expect(api.writes.single.toJson()['network'], {
+      'https://a.example': 'inherit',
+      'https://b.example': 'ask',
+    });
   });
 }

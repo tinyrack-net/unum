@@ -1,4 +1,7 @@
-Use relative .js imports outside public/ for backend modules. Match new URL(request.url).pathname and request.method. Validate await request.json() before writing. Return Response.json(data,{status:400}) for invalid input. Serve static assets with env.ASSETS.fetch(request). Keep initial loading read-only. Source limit: 64 files, 128 KiB each, 256 KiB total.
+Use relative .js imports outside public/ for backend modules. Match new URL(request.url).pathname and request.method. Validate await request.json() before writing. Return Response.json(data,{status:400}) for invalid input. Serve static assets with env.ASSETS.fetch(request). Keep initial loading read-only. Source limit: 2 MiB total including paths and entry overhead.
+
+For large upstream responses use `fetch(url)` with `for await (const chunk of response.body)` when the body is present. Consume bytes incrementally; break cancels. Decode split UTF-8 using `TextDecoder.decode` on an instance with `{stream:true}`, then flush. Return a small result, not the stream. This does not change frontend bridge limits.
+
 
 - Native forms: GET `/` opens, POST `/` submits named fields as JSON. Return escaped text/html (h1, h2, p, ul/li, strong, form, named text/hidden input and buttons). For form-only Capsules use `code` instead of files: `export default async (fields,ctx)=>htmlString`.
 

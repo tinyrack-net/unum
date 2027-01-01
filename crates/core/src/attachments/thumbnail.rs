@@ -1,11 +1,10 @@
 //! Disposable, one-per-original previews. No user-controlled object paths,
 //! image transformations, URLs or filesystem scratch space.
-use super::{Attachments, waveform};
+use super::{Attachments, bounded_bytes, waveform};
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
-use futures::TryStreamExt;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
-use object_store::{GetOptions, GetResult, GetResultPayload, path::Path};
+use object_store::{GetOptions, path::Path};
 use std::{io::Cursor, sync::Arc};
 use tokio::sync::{Mutex, Semaphore};
 use unum_proto::client::MAX_IMAGE_BYTES;
@@ -29,25 +28,6 @@ impl Cache {
             writer: Arc::new(Mutex::new(())),
         }
     }
-}
-
-// Don't collect past the expected range even if a streaming store returns
-// more data than it advertised. The local File reader already uses take(len).
-async fn bounded_bytes(object: GetResult, len: u64) -> Result<Bytes> {
-    ensure!(object.range == (0..len), "unexpected thumbnail source range");
-    let bytes = if matches!(object.payload, GetResultPayload::File(..)) {
-        object.bytes().await?
-    } else {
-        let mut stream = object.into_stream();
-        let mut data = Vec::with_capacity(len as usize);
-        while let Some(chunk) = stream.try_next().await? {
-            ensure!(chunk.len() <= len as usize - data.len(), "oversized thumbnail source");
-            data.extend_from_slice(&chunk);
-        }
-        data.into()
-    };
-    ensure!(bytes.len() as u64 == len, "incomplete thumbnail source");
-    Ok(bytes)
 }
 
 impl Attachments {
@@ -163,7 +143,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_queue_rejects_more_work() -> Result<()> {
-        let db = crate::db::Db::connect("sqlite::memory:").await?;
+        let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let _permits = a.thumbnails.requests.try_acquire_many(12)?;
         let error = a.thumbnail(Uuid::new_v4()).await.unwrap_err();

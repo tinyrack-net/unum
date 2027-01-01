@@ -468,6 +468,7 @@ GoRoute _categoryRoute(
     onExit: switch (category) {
       SettingsCategory.thisDevice => (_, _) => session.settingsExits.check(SettingsDraft.server),
       SettingsCategory.policy => (_, _) => session.settingsExits.check(SettingsDraft.permissions),
+      SettingsCategory.resources => (_, _) => session.settingsExits.check(SettingsDraft.resources),
       SettingsCategory.instructions => (_, _) => session.settingsExits.check(SettingsDraft.instructions),
       _ => null,
     },
@@ -775,7 +776,6 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
             error: session.error,
             onConnect: session.connect,
             onPair: nativePairFlow(pairFlow),
-            onLocal: session.device.server?.bundled == true ? session.startLocal : null,
           ),
         ),
       ),
@@ -787,7 +787,6 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
             status: session.status!,
             onDone: session.signedIn,
             setupTicket: session.setupTicket,
-            localCode: session.config!.local ? session.device.server?.setupCode : null,
             onChangeServer: session.canChangeServer ? session.changeServer : null,
           ),
         ),

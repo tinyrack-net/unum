@@ -83,7 +83,7 @@ mod tests {
 
     #[tokio::test]
     async fn composed_prompt_list_and_direct_reads_agree() -> Result<()> {
-        let skills = Skills::new(Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let policy = Policy::default();
         let permissions = Permissions::new(&policy, SkillAccess::Read);
         let caps = ["skill_list", "skill_read", "skill_tree", "file_read", "runtime_run", "browser_snapshot"]
@@ -123,7 +123,7 @@ mod tests {
 
     #[tokio::test]
     async fn references_are_filtered_without_changing_originals() -> Result<()> {
-        let skills = Skills::new(Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let policy = Policy::default();
         let permissions = Permissions::new(&policy, SkillAccess::Read);
         let caps = ["skill_read", "skill_tree", "capsule_create"].into_iter().collect();
@@ -146,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn custom_skills_are_literal_even_with_no_related_tools() -> Result<()> {
-        let skills = Skills::new(Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let policy = Policy::default();
         let caps = ["skill_read"].into_iter().collect();
         let access = Permissions::new(&policy, SkillAccess::Read).with_capabilities(&caps);

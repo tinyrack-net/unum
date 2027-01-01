@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -34,13 +33,8 @@ const POPUPS_JS: &str = r#"(() => {
  Object.defineProperty(window,'__unumNextPopup',{value:()=>queue.shift()||null});
 })()"#;
 
-enum Backend {
-    External(String),
-    Embedded(PathBuf),
-}
-
 pub struct Services {
-    backend: Backend,
+    cdp_url: String,
     vault: vault::BrowserVault,
     yields: bool,
 }
@@ -51,30 +45,7 @@ impl Services {
         self
     }
     pub fn new(cdp_url: String, vault: vault::BrowserVault) -> Self {
-        Self { backend: Backend::External(cdp_url), vault, yields: false }
-    }
-    /// Opt in to a bundled, trusted host fixed by the operator.
-    pub fn embedded(executable: PathBuf, vault: vault::BrowserVault) -> Self {
-        Self { backend: Backend::Embedded(executable), vault, yields: false }
-    }
-    async fn open_page(
-        &self,
-        offline: bool,
-    ) -> Result<(BrowserContext, Cdp, Option<tokio::task::JoinHandle<()>>)> {
-        match &self.backend {
-            Backend::External(url) => {
-                let (context, page) = if offline {
-                    BrowserContext::open_offline(url).await?
-                } else {
-                    BrowserContext::open(url).await?
-                };
-                Ok((context, page, None))
-            }
-            Backend::Embedded(executable) => {
-                let (context, page, reaper, _) = embedded::spawn(executable, offline)?;
-                Ok((context, page, Some(reaper)))
-            }
-        }
+        Self { cdp_url, vault, yields: false }
     }
     async fn state(&self, site: &str) -> Result<BrowserState> {
         Ok(self.vault.get_state(site).await?)
@@ -125,8 +96,7 @@ struct Profile {
     services: Arc<Services>,
     context: BrowserContext,
     control: Cdp,
-    targets: Targets,
-    reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    endpoint: std::net::SocketAddr,
     tabs: Mutex<Vec<std::sync::Weak<Shared>>>,
     secrets: Arc<StdMutex<Vec<String>>>,
     state: Mutex<Partition>,
@@ -139,52 +109,33 @@ struct Partition {
     visited: HashSet<String>,
 }
 
-enum Targets {
-    Socket(std::net::SocketAddr),
-    Pipe(embedded::Channels),
-}
-
-enum Page {
-    Embedded(BrowserContext),
-    External(Cdp, String),
+struct Page {
+    root: Cdp,
+    id: String,
 }
 impl Page {
     async fn close(self) -> Result<()> {
-        match self {
-            Self::Embedded(pipe) => pipe.dispose().await?,
-            Self::External(root, id) => {
-                root.call("Target.closeTarget", json!({"targetId":id})).await?;
-            }
-        }
+        self.root.call("Target.closeTarget", json!({"targetId":self.id})).await?;
         Ok(())
     }
 }
 
 impl Profile {
     async fn new(services: Arc<Services>) -> Result<Arc<Self>> {
-        let (context, control, reaper, targets) = match &services.backend {
-            Backend::External(url) => {
-                // Pin discovery and every target to one address. Chrome also
-                // rejects non-local DNS names in the WebSocket Host header.
-                anyhow::ensure!(cdp::valid_endpoint(url), "invalid browser endpoint");
-                let url = reqwest::Url::parse(url)?;
-                let host = url.host_str().context("missing browser host")?.trim_matches(['[', ']']);
-                let port = url.port_or_known_default().context("missing browser port")?;
-                let addr = tokio::net::lookup_host((host, port)).await?.next().context("resolve browser")?;
-                let (context, control) = BrowserContext::open(&format!("http://{addr}")).await?;
-                (context, control, None, Targets::Socket(addr))
-            }
-            Backend::Embedded(path) => {
-                let (context, control, reaper, channels) = embedded::spawn(path, false)?;
-                (context, control, Some(reaper), Targets::Pipe(channels))
-            }
-        };
+        let url = &services.cdp_url;
+        // Pin discovery and every target to one address. Chrome also
+        // rejects non-local DNS names in the WebSocket Host header.
+        anyhow::ensure!(cdp::valid_endpoint(url), "invalid browser endpoint");
+        let url = reqwest::Url::parse(url)?;
+        let host = url.host_str().context("missing browser host")?.trim_matches(['[', ']']);
+        let port = url.port_or_known_default().context("missing browser port")?;
+        let addr = tokio::net::lookup_host((host, port)).await?.next().context("resolve browser")?;
+        let (context, control) = BrowserContext::open(&format!("http://{addr}")).await?;
         let profile = Arc::new(Self {
             context,
             control,
             services,
-            targets,
-            reaper: Mutex::new(reaper),
+            endpoint: addr,
             tabs: Default::default(),
             secrets: Default::default(),
             state: Default::default(),
@@ -217,13 +168,7 @@ impl Profile {
     }
 
     async fn page(&self) -> Result<(Page, Cdp)> {
-        let endpoint = match &self.targets {
-            Targets::Pipe(channels) => {
-                let (pipe, page) = channels.page().await?;
-                return Ok((Page::Embedded(pipe), page));
-            }
-            Targets::Socket(addr) => *addr,
-        };
+        let endpoint = self.endpoint;
         // A cancelled sibling open must not leak an untracked target into
         // the surviving context. Finish allocation, then close if abandoned.
         let root = self.control.clone();
@@ -243,7 +188,7 @@ impl Profile {
         let created =
             root.call("Target.createTarget", json!({"browserContextId":context,"url":"about:blank"})).await?;
         let id = created["targetId"].as_str().context("missing tab id")?;
-        let target = Page::External(root.clone(), id.to_owned());
+        let target = Page { root: root.clone(), id: id.to_owned() };
         let connected = async {
             let page = Cdp::connect(&format!("ws://{endpoint}/devtools/page/{id}")).await?;
             let info = page.call("Target.getTargetInfo", json!({})).await?;
@@ -272,11 +217,6 @@ impl Profile {
         if let Err(e) = self.context.dispose().await {
             warn!(%id,"could not dispose browser context: {e:#}");
         }
-        if let Some(reaper) = self.reaper.lock().await.take()
-            && !matches!(tokio::time::timeout(Duration::from_secs(10), reaper).await, Ok(Ok(())))
-        {
-            warn!(%id,"embedded browser cleanup did not complete in time");
-        }
     }
 }
 
@@ -296,7 +236,6 @@ struct Shared {
 
 mod dialog;
 mod document;
-mod embedded;
 mod file_preview;
 pub use file_preview::FileViewport;
 mod pod_capture;
@@ -304,7 +243,7 @@ mod stream;
 mod viewer;
 mod wait;
 pub use viewer::HANDOFF_IDLE;
-pub use wait::{WAIT_DEFAULT, WAIT_MAX, WaitFor};
+pub use wait::{WAIT_DEFAULT, WaitFor};
 
 /// Shared by AX and detached DOM. Never recycle a number inside a session,
 /// even if Chromium reuses backend ids after navigation.

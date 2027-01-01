@@ -1,7 +1,7 @@
 use super::*;
 #[tokio::test]
 async fn claim_and_restart() -> Result<()> {
-    let url = std::env::var("SCHEDULER_TEST_DB").unwrap_or("sqlite::memory:".into());
+    let url = std::env::var("SCHEDULER_TEST_DB").unwrap_or(unum_test_db::fresh().await?);
     let db = Db::connect(&url).await?;
     let d: Definition = serde_json::from_value(
         json!({"name":"test","action":{"type":"reminder","message":"Hi"},"trigger":{"frequency":"interval","minutes":5,"date":"2026-01-01","time":"09:00","timezone":"Asia/Seoul"},"notify":"always"}),
@@ -77,7 +77,7 @@ fn edits_preserve_stored_limits_unless_explicitly_changed() -> Result<()> {
 
 #[tokio::test]
 async fn global_poll_respects_owner_settings_and_suspension() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let other = db.scoped(Uuid::new_v4());
     let owner = other.owner.to_string();
     sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.invalid','Other','user','disabled')")
@@ -131,7 +131,7 @@ async fn global_poll_respects_owner_settings_and_suspension() -> Result<()> {
 
 #[tokio::test]
 async fn task_pages_filter_before_limiting_and_seek_past_deleted_ties() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let mut d: Definition = serde_json::from_value(json!({
         "name":"Report %_", "action":{"type":"reminder","message":"Report %_"}, "notify":"always",
         "trigger":{"frequency":"daily","date":"2026-01-01","time":"09:00","timezone":"UTC"}
@@ -174,7 +174,7 @@ async fn task_pages_filter_before_limiting_and_seek_past_deleted_ties() -> Resul
 
 #[tokio::test]
 async fn history_sequence_survives_prepends_with_identical_timestamps() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let d: Definition = serde_json::from_value(json!({
         "name":"test", "action":{"type":"reminder","message":"Hi"}, "notify":"always",
         "trigger":{"frequency":"daily","date":"2026-01-01","time":"09:00","timezone":"UTC"}

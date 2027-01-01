@@ -1,7 +1,7 @@
 # /// script
-# dependencies = ["websockets>=14", "argon2-cffi"]
+# dependencies = ["websockets>=14", "argon2-cffi", "psycopg[binary]>=3.2"]
 # ///
-"""Isolated multi-user regression. After cargo build -p unum-core: uv run scripts/test_accounts.py."""
+"""Isolated multi-user regression. Linux: UNUM_TEST_PG_ROOT=/path/to/pg18/usr uv run scripts/test_accounts.py."""
 import contextlib
 import hashlib
 import json
@@ -9,8 +9,8 @@ import os
 import re
 import secrets
 import socket
-import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -19,6 +19,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from uuid import uuid4
+
+from pg_migrations import migrate
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / (os.getenv('CARGO_TARGET_DIR') or 'target') / 'debug' / (
@@ -33,6 +35,28 @@ def child(command, **kwargs):
         finally:
             process.terminate()
             process.wait(10)
+
+
+@contextlib.contextmanager
+def stores():
+    # Never pick up deployment URLs. Each scenario owns a fresh private cluster.
+    sys.path.insert(0, str(ROOT / 'tools/pg-capsule-fixture'))
+    try:
+        from server import PORT, STORES, cluster
+    finally:
+        sys.path.pop(0)
+    root = Path(os.environ['UNUM_TEST_PG_ROOT']).resolve(strict=True)
+    base = Path(tempfile.mkdtemp(prefix='unum-accounts-', dir='/tmp'))
+    print('Retaining private fixture:', base, flush=True)
+    env = dict(PATH='/usr/bin:/bin', HOME=str(base), TMPDIR=str(base), LANG='C.UTF-8')
+    with cluster(base, root, env) as directory:
+        key = base / 'vault.key'
+        key.write_bytes(secrets.token_bytes(32))
+        key.chmod(0o400)
+        config = {'VAULT_KEY_FILE': str(key)}
+        for name, var in zip(STORES, ('DATABASE_URL', 'HUB_DATABASE_URL', 'VAULT_DATABASE_URL')):
+            config[var] = f'postgres://{name}@localhost:{PORT}/{name}?host={directory}&sslmode=disable'
+        yield base / 'data', config
 
 
 @contextlib.contextmanager
@@ -77,25 +101,27 @@ def client(addr):
     return api
 
 
-def resources(data, pid):
-    # WAL and journal files are transient; everything else must stay fixed
-    # until an explicit object upload. Count open handles too (pool growth).
+def resources(data, pid, config):
+    import psycopg
     root = Path(data).resolve()
-    files = {p.relative_to(root) for p in root.rglob('*')
-             if not p.name.endswith(('-wal', '-shm', '-journal'))}
-    databases = {p for p in files if p.suffix == '.db'}
-    assert sorted(p.name for p in databases) == ['core.db', 'hub.db', 'vault.db'], databases
+    files = {p.relative_to(root) for p in root.rglob('*')}
+    assert not any(p.suffix == '.db' for p in files)
+    # Shared pools may grow on demand, but never beyond one pool per store.
+    schemas = {}
+    for var, limit in [('DATABASE_URL', 10), ('HUB_DATABASE_URL', 5), ('VAULT_DATABASE_URL', 5)]:
+        with psycopg.connect(config[var]) as db:
+            count, = db.execute("""SELECT count(*) FROM pg_stat_activity
+                WHERE datname=current_database() AND pid<>pg_backend_pid() AND usename=current_user""").fetchone()
+            assert 1 <= count <= limit, (var, count)
+            schemas[var] = db.execute('SELECT nspname FROM pg_namespace ORDER BY nspname').fetchall()
     proc = Path('/proc') / str(pid)
     if proc.exists():
-        handles = [p.resolve() for p in (proc / 'fd').iterdir()]
-        for db in databases:
-            assert handles.count(root / db) == 1, db
         for children in proc.glob('task/*/children'):
             try:
                 assert not children.read_text(encoding='utf-8').strip(), 'unexpected server child'
             except FileNotFoundError:  # short-lived worker thread
                 pass
-    return files
+    return files, schemas
 
 
 class AccountResources(unittest.TestCase):
@@ -123,39 +149,28 @@ def main_and_chats(rows):
     return main['id'], [c['id'] for c in rows if not c['is_main']]
 
 
-def upgrade(data):
+def upgrade(data, config):
+    import psycopg
     # Build a genuine pre-account schema, including SQLx's migration ledger.
     from argon2 import PasswordHasher
     password, token = secrets.token_urlsafe(), secrets.token_hex(32)
     chat, session = str(uuid4()), str(uuid4())
     provider = dict(id=str(uuid4()), name='Legacy', preset='openai-responses', base_url='https://api.openai.com/v1',
                     model='legacy-model', credential=None, bearer=False, header_names=[])
-    with contextlib.closing(sqlite3.connect(Path(data) / 'core.db')) as db:
-        db.execute("""CREATE TABLE _sqlx_migrations (
-            version BIGINT PRIMARY KEY, description TEXT NOT NULL,
-            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            success BOOLEAN NOT NULL, checksum BLOB NOT NULL, execution_time BIGINT NOT NULL)""")
-        for path in sorted((ROOT / 'crates/core/migrations/sqlite').glob('*.sql')):
-            version, name = path.stem.split('_', 1)
-            if int(version) > 38:
-                break
-            sql = path.read_bytes()
-            db.executescript(sql.decode())
-            db.execute('INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) '
-                       'VALUES (?,?,1,?,0)', (int(version), name.replace('_', ' '), hashlib.sha384(sql).digest()))
-        db.executemany('INSERT INTO settings VALUES (?,?)', [
+    with psycopg.connect(config['DATABASE_URL']) as db:
+        migrate(db, 38)
+        db.cursor().executemany('INSERT INTO settings VALUES (%s,%s)', [
             ('setup_completed', 'true'), ('llm', json.dumps(dict(providers=[provider], default_id=provider['id']))),
             ('admin_password_hash', json.dumps(PasswordHasher().hash(password)))])
         now = int(time.time())
-        db.execute("INSERT INTO sessions VALUES (?, 'legacy', ?, ?, ?, NULL)",
+        db.execute("INSERT INTO sessions VALUES (%s, 'legacy', %s, %s, %s, NULL)",
                    (session, hashlib.sha256(token.encode()).hexdigest(), now, now))
-        db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES (?, 'legacy', ?, ?)",
+        db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES (%s, 'legacy', %s, %s)",
                    (chat, now, now))
-        db.commit()
     email = 'legacy@example.test'
     before_restart = None
     for initial in (email, 'ignored@example.test'):
-        with server(data, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial) as (addr, _):
+        with server(data, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial, **config) as (addr, _):
             api = client(addr)
             me = api('me', token)
             assert me['role'] == 'admin' and me['email'] == email
@@ -171,10 +186,10 @@ def upgrade(data):
                 (provider['id'], 'Legacy', 'api_key', 'openai')]
             fresh = api('auth/login', body=dict(email=email, password=password, device_name='new'))
             assert api('me', fresh['token']) == me
-    print('Legacy SQLite upgrade, password, session and conversation survived restart.')
+    print('Legacy PostgreSQL upgrade, password, session and conversation survived restart.')
 
 
-def check(data, mock):
+def check(data, config, mock):
     from websockets.sync.client import connect
     from websockets.exceptions import ConnectionClosed
     code = secrets.token_hex(12)
@@ -187,12 +202,12 @@ def check(data, mock):
                                              device_name='second'), status=status)
         return result and result['token']
 
-    with server(data, code) as (addr, pid):
+    with server(data, code, **config) as (addr, pid):
         api = client(addr)
         a = api('setup', body=dict(setup_code=code, email=admin, password=password,
                                    device_name='primary'))['token']
         assert api('me', a)['role'] == 'admin'
-        baseline = resources(data, pid)
+        baseline = resources(data, pid, config)
         new = dict(email=email, display_name='Other', password=password, role='user')
         account = api('admin/users', a, new)
         user = 'admin/users/' + account['id']
@@ -258,13 +273,13 @@ def check(data, mock):
             skill = api('skills', owner, dict(name='same-skill', description='test', body=label))
             api('skills/' + skill['id'], other, status=404)
             assert api('skills/' + skill['id'], owner)['body'].strip() == label
-        assert resources(data, pid) == baseline
+        assert resources(data, pid, config) == baseline
         for owner, other, label in labels:
             obj = api('attachments?name=same.txt', owner, label.encode())
             path = 'attachments/' + obj['id']
             api(path, other, status=404)
             assert api(path, owner) == label.encode()
-        files = resources(data, pid)
+        files = resources(data, pid, config)
         with connect(f'ws://{addr}/ws?token={b}') as ws, connect(
             f'ws://{addr}/envd/connect?name=same', additional_headers={'Authorization': 'Bearer ' + pair}
         ) as env:
@@ -312,7 +327,7 @@ def check(data, mock):
         api('auth/reset', body=payload, status=400)
         api('me', b, status=401)
         b = login()
-    with server(data, code) as (addr, pid):
+    with server(data, code, **config) as (addr, pid):
         api = client(addr)
         assert api('me', b)['id'] == account['id']
         assert main_and_chats(api('conversations', b)) == (member_main, [chat])
@@ -324,7 +339,7 @@ def check(data, mock):
         api('me', b, status=401)
         b = login()
         assert len(api('admin/users', b)) == 6
-        assert resources(data, pid) == files
+        assert resources(data, pid, config) == files
         api(user, b, {'status': 'disabled'}, method='PATCH', status=403)
         api(user + '/sessions', a, method='DELETE', status=204)
         api('me', b, status=401)
@@ -332,16 +347,20 @@ def check(data, mock):
 
 
 if __name__ == '__main__':
+    import signal
     from mock_llm import Handler, Server
 
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    os.umask(0o077)
+
     AccountResources().test_shared_workers()
-    with tempfile.TemporaryDirectory() as data:
-        upgrade(data)
-    with tempfile.TemporaryDirectory() as data, Server(('127.0.0.1', 0), Handler) as mock:
+    with stores() as (data, config):
+        upgrade(data, config)
+    with stores() as (data, config), Server(('127.0.0.1', 0), Handler) as mock:
         thread = threading.Thread(target=mock.serve_forever, daemon=True)
         thread.start()
         try:
-            check(data, mock.server_port)
+            check(data, config, mock.server_port)
         finally:
             mock.shutdown()
             thread.join()

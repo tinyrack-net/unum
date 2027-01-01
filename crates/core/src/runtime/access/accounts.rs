@@ -1,4 +1,4 @@
-//! Only the active account set lives in capsule_projects. Swap both stores
+//! Only active KV lives in capsule_projects. Switch KV and the PostgreSQL binding
 //! under the same project lock as the grant write. Never infer ownership from
 //! key names or execute a capsule's SQL to partition its data.
 use super::*;
@@ -42,7 +42,11 @@ fn version_key(id: Uuid) -> String {
 }
 
 // Account identity is independent of source hints and destination permissions.
-async fn scope(conn: &mut AnyConnection, owner: &str, access: &CapsuleAccess) -> Result<String> {
+pub(in crate::runtime) async fn scope(
+    conn: &mut AnyConnection,
+    owner: &str,
+    access: &CapsuleAccess,
+) -> Result<String> {
     let bindings: Vec<_> =
         access.credentials.iter().filter_map(|(alias, c)| c.id.map(|id| (alias, id, &c.kind))).collect();
     let mut versions = Vec::new();
@@ -74,21 +78,20 @@ async fn swap(conn: &mut AnyConnection, owner: &str, id: &str, from: String, to:
     if from == to {
         return Ok(false);
     }
-    let (kv, sql, epoch, view): (String, String, String, i64) = sqlx::query_as(
-        "SELECT storage,db_image,epoch,has_view FROM capsule_projects WHERE owner_id=$1 AND id=$2",
-    )
-    .bind(owner)
-    .bind(id)
-    .fetch_one(&mut *conn)
-    .await?;
+    let (kv, epoch): (String, String) =
+        sqlx::query_as("SELECT storage,epoch FROM capsule_projects WHERE owner_id=$1 AND id=$2")
+            .bind(owner)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
     let prefix = format!("{}{}:", prefix(id), script_digest(&json!(epoch)));
     // An inactive scope has at most one parked copy. Refuse to overwrite an
     // unexpected copy; a failed swap rolls the whole access transaction back.
-    if kv != "{}" || !sql.is_empty() {
+    if kv != "{}" {
         sqlx::query("INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3)")
             .bind(owner)
             .bind(format!("{prefix}{from}"))
-            .bind(serde_json::to_string(&(kv, sql))?)
+            .bind(kv)
             .execute(&mut *conn)
             .await?;
     }
@@ -98,18 +101,20 @@ async fn swap(conn: &mut AnyConnection, owner: &str, id: &str, from: String, to:
             .bind(format!("{prefix}{to}"))
             .fetch_optional(&mut *conn)
             .await?;
-    let (kv, sql): (String, String) = match parked {
-        Some(raw) => serde_json::from_str(&raw)?,
-        None => ("{}".into(), String::new()),
-    };
-    ensure!(
-        kv.len() <= if view == 1 { 262144 } else { 1048576 } && sql.len() <= 349528,
-        "stored capsule account exceeds storage limit"
-    );
+    let kv = parked.unwrap_or_else(|| "{}".into());
+    crate::runtime::catalog::storage(kv.len())?;
+    serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(&kv)?;
+    if conn.backend_name() == "PostgreSQL" {
+        sqlx::query("UPDATE public.capsule_projects p SET active_pg_store_id=(SELECT store_id FROM public.unum_capsule_stores s WHERE s.owner_id=p.owner_id AND s.capsule=p.id AND s.epoch=p.epoch AND s.account_scope=$3 AND s.state='active') WHERE p.owner_id=$1 AND p.id=$2").bind(owner).bind(id).bind(&to).execute(&mut *conn).await?;
+    }
     // Never restore a generation, even on A -> B -> A. This also fences
     // browser requests, automation snapshots and staged refresh writes.
-    sqlx::query("UPDATE capsule_projects SET storage=$3,db_image=$4,generation=generation+1 WHERE owner_id=$1 AND id=$2")
-        .bind(owner).bind(id).bind(kv).bind(sql).execute(conn).await?;
+    sqlx::query("UPDATE capsule_projects SET storage=$3,generation=generation+1 WHERE owner_id=$1 AND id=$2")
+        .bind(owner)
+        .bind(id)
+        .bind(kv)
+        .execute(conn)
+        .await?;
     Ok(true)
 }
 
@@ -191,7 +196,9 @@ async fn rotate(app: &UserScope, id: Uuid, next: Option<String>, unlink: bool) -
             .execute(&mut *tx)
             .await?;
     }
-    let changed = !changes.is_empty();
+    // Inline scripts may use an authorized Vault alias without a capsule row.
+    // Rotate the policy fence even when no installed capsule references it.
+    let changed = !changes.is_empty() || !unlink;
     if changed {
         let revision = db.bump_policy(&mut tx).await?.try_into()?;
         for (name, mut access, from) in changes {
@@ -214,6 +221,16 @@ mod tests {
     use super::*;
     use unum_proto::vault::PutSecret;
 
+    #[tokio::test]
+    async fn unbound_credential_rotation_fences_inline_scripts() -> Result<()> {
+        let test = crate::test_app::TestApp::new().await?;
+        let app = &test.app;
+        let before = app.store.policy().await?.revision;
+        let edit = begin_credential_edit(app, Uuid::new_v4()).await?;
+        assert!(app.store.policy().await?.revision > before);
+        edit.finish(app, true, false).await?;
+        Ok(())
+    }
     async fn setup(app: &UserScope) -> Result<(Uuid, Uuid)> {
         app.runtime.create_automation("demo", "first").await?;
         let manifest = json!({"tools":{},"permissions":{"credentials":{"mail":{"title":"Mail","kind":"login","origins":["https://mail.example"]}}}});
@@ -245,12 +262,11 @@ mod tests {
         let r = &app.runtime;
         let mut s = r.snapshot("demo").await?;
         s.storage.insert("key".into(), json!(data));
-        r.commit_capsule("demo", &s.generation, &s.storage, Some(data)).await
+        r.commit_capsule("demo", &s.generation, &s.storage).await
     }
 
     async fn check(app: &UserScope, data: &str) -> Result<()> {
         let s = app.runtime.snapshot("demo").await?;
-        assert_eq!(s.db_image, data);
         if data.is_empty() {
             assert!(s.storage.is_empty())
         } else {
@@ -288,7 +304,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_switch_preserves_both_stores_but_never_restores_a_stamp() -> Result<()> {
+    async fn parked_kv_is_scoped_to_the_installation() -> Result<()> {
+        let fixture = crate::test_app::TestApp::new().await?;
+        let app = &fixture.app;
+        setup(app).await?;
+        let db = &app.store.db;
+        let owner = db.owner.to_string();
+        let mut tx = db.pool.begin().await?;
+        for (epoch, account) in [("previous", "a"), ("first", "b")] {
+            let key = format!("{}{}:{account}", prefix("demo"), script_digest(&json!(epoch)));
+            sqlx::query("INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3)")
+                .bind(&owner)
+                .bind(key)
+                .bind(json!({"key":epoch}).to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        swap(&mut tx, &owner, "demo", "local".into(), "a".into()).await?;
+        tx.commit().await?;
+        check(app, "").await?;
+        let mut tx = db.pool.begin().await?;
+        swap(&mut tx, &owner, "demo", "a".into(), "b".into()).await?;
+        swap(&mut tx, &owner, "demo", "b".into(), "local".into()).await?;
+        let key = format!("{}{}:b", prefix("demo"), script_digest(&json!("first")));
+        let parked: String = sqlx::query_scalar("SELECT value FROM settings WHERE owner_id=$1 AND key=$2")
+            .bind(&owner)
+            .bind(key)
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(parked, json!({"key":"first"}).to_string());
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_switch_preserves_kv_but_never_restores_a_stamp() -> Result<()> {
         let fixture = crate::test_app::TestApp::new().await?;
         let app = &fixture.app;
         let r = &app.runtime;
@@ -307,7 +357,7 @@ mod tests {
         check(app, "local").await?;
         bind(app, Some(a)).await?;
         check(app, "account A").await?;
-        assert!(r.commit_capsule("demo", &stale.generation, &stale.storage, Some("late")).await.is_err());
+        assert!(r.commit_capsule("demo", &stale.generation, &stale.storage).await.is_err());
         bind(app, Some(b)).await?;
         check(app, "account B").await?;
         r.manage(
@@ -337,7 +387,7 @@ mod tests {
         begin_credential_edit(app, a).await?.finish(app, true, false).await?;
         assert_eq!(load(app, "demo").await?.credentials["mail"].id, Some(a));
         check(app, "").await?;
-        assert!(app.runtime.commit_capsule("demo", &stale.generation, &stale.storage, None).await.is_err());
+        assert!(app.runtime.commit_capsule("demo", &stale.generation, &stale.storage).await.is_err());
         store(app, "new").await?;
         bind(app, Some(b)).await?;
         begin_credential_edit(app, a).await?.finish(app, true, false).await?;

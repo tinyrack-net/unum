@@ -630,7 +630,7 @@ mod tests {
 
     #[tokio::test]
     async fn same_name_and_files_are_private_to_each_owner() -> Result<()> {
-        let a = Skills::new(Db::connect("sqlite::memory:").await?);
+        let a = Skills::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let b = a.scoped(Uuid::new_v4());
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
             .bind(b.db.owner.to_string()).execute(&b.db.pool).await?;
@@ -654,7 +654,7 @@ mod tests {
         use crate::skill_tools::Permissions;
         use serde_json::json;
         use unum_proto::skills::SkillAccess::ReadWrite;
-        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let chats = crate::chat::Conversations::load(skills.db.clone()).await?;
         let (_, mut events) = chats.sidebar.subscribe(false).await?;
         let mut input = req("guide");
@@ -700,7 +700,7 @@ mod tests {
     #[tokio::test]
     async fn directories_are_explicit_and_preserved_on_legacy_updates() -> Result<()> {
         use serde_json::json;
-        let skills = Skills::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let skills = Skills::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let mut input = req("guide");
         input.directories = Some(vec!["./refs\\empty/".into()]);
         input.files.push(SkillFile { path: "refs/a.md".into(), content: String::new() });

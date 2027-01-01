@@ -21,7 +21,6 @@ import 'files/external_stub.dart' if (dart.library.io) 'files/external_io.dart' 
 import 'queries.dart';
 import 'recovery.dart';
 import 'device/features.dart';
-import 'device/local_server.dart';
 import 'settings.dart';
 
 /// Where the boot flow stands. The router redirects on it.
@@ -31,6 +30,7 @@ enum AppStage { loading, connect, unreachable, setup, login, ready }
 /// One guard per nested settings editor, not one shared flag across routes.
 enum SettingsDraft {
   connectOrigin,
+  resources,
   browserProfile,
   skill,
   note,
@@ -83,10 +83,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     ..syncList = refreshConversations
     ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
-  AppSession({SettingsStore? store, LocalServer? localServer})
-    : _callback = oidc.takeCallback(),
-      _store = store ?? SettingsStore() {
-    device = DeviceFeatures.create(localServer: localServer, quit: () => DeviceFeatures.quitApp(device));
+  AppSession({SettingsStore? store}) : _callback = oidc.takeCallback(), _store = store ?? SettingsStore() {
+    device = DeviceFeatures.create(quit: () => DeviceFeatures.quitApp(device));
     device.flushDrafts = () => _drafts?.flush();
   }
 
@@ -211,10 +209,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   void _replaceConfig(CoreConfig? value) {
     final prior = _config;
     final sameDirectLogin =
-        prior?.token != null &&
-        prior!.token == value?.token &&
-        prior.baseUrl == value?.baseUrl &&
-        prior.local == value?.local;
+        prior?.token != null && prior!.token == value?.token && prior.baseUrl == value?.baseUrl;
     final cleanup = _detachPush(revoke: !sameDirectLogin);
     if (!sameDirectLogin && cleanup == null && mobileNotifications && prior?.token?.isNotEmpty == true) {
       unawaited(MobilePush.clearStored(prior!, account: accountId));
@@ -265,13 +260,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _running = null;
     _config = value == null || value.token == null
         ? value
-        : CoreConfig(
-            baseUrl: value.baseUrl,
-            token: value.token,
-            local: value.local,
-            backend: value.backend,
-            chatObserver: this,
-          );
+        : CoreConfig(baseUrl: value.baseUrl, token: value.token, backend: value.backend, chatObserver: this);
   }
 
   SessionQueries? _queries;
@@ -508,76 +497,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         }
         return _set(AppStage.connect);
       }
-      if (c.local) {
-        config = c;
-        return await startLocal();
-      }
       await open(c);
     } catch (_) {
       if (attempt == _attempt) _unreachable(ApiException(0, currentMessages.authConnectionFailed));
     }
-  }
-
-  Future<void> startLocal() async {
-    final attempt = ++_attempt;
-    _set(AppStage.loading);
-    final server = device.server;
-    try {
-      if (server == null || !server.bundled) throw StateError('Server not installed');
-      server.onUnexpectedExit = _serverStopped;
-      if (!server.running) await server.start();
-      if (attempt != _attempt) return;
-      final saved = await _store.load().timeout(_initLimit);
-      if (attempt != _attempt) return;
-      final c = CoreConfig(
-        baseUrl: server.url,
-        local: true,
-        token: saved?.local == true && saved?.baseUrl == server.url && server.setupCode == null
-            ? saved?.token
-            : null,
-      );
-      await _persist(c);
-      if (attempt == _attempt) await open(c);
-    } catch (_) {
-      if (attempt != _attempt) return;
-      await server?.stop();
-      if (attempt == _attempt) _serverStopped();
-    }
-  }
-
-  void _serverStopped() {
-    device.computer?.signedOut();
-    _attempt++;
-    final server = device.server;
-    error = server != null && server.backend == BrowserBackend.embedded && !server.browserBundled
-        ? currentMessages.desktopBrowserMissing
-        : currentMessages.desktopFailure;
-    if (config?.local == true) {
-      recovery.reset();
-      _set(AppStage.unreachable);
-      recovery.start(immediate: true);
-      return;
-    }
-    config = null;
-    _set(AppStage.connect);
-  }
-
-  Future<void> configureServer(bool share, BrowserBackend backend, String browser) async {
-    final c = config!;
-    if (!c.local) throw StateError('Not a local server');
-    final server = device.server!;
-    _set(AppStage.loading);
-    await device.computer?.signedOut();
-    try {
-      await server.configure(share, backend, browser);
-    } catch (_) {
-      if (!server.running) return _serverStopped();
-      await open(c);
-      error = currentMessages.desktopFailure;
-      notifyListeners();
-      return;
-    }
-    await open(c);
   }
 
   /// One route owner per Connect login, retained across transport handoffs.
@@ -587,7 +510,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   bool mobileNotifications = false;
   void _attachPush({BrokerBinding? binding}) {
     final account = accountId;
-    if (!mobileNotifications || isDemo || config?.local == true || !hasSession) return;
+    if (!mobileNotifications || isDemo || !hasSession) return;
     final existing = linkNotifications.value;
     if (existing != null && existing.accountId == account) {
       unawaited(existing.refresh());
@@ -665,7 +588,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (identical(client, config?.connectClient) || identical(client, _pendingConnect?.connectClient)) {
       throw StateError('Client already in use');
     }
-    if (_disposed || hasSession || config?.local == true) {
+    if (_disposed || hasSession) {
       client.close();
       return false;
     }
@@ -799,7 +722,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   Future<void> open(CoreConfig c, {ServerStatus? verified}) async {
     _requireDirect(c);
     cancelConnect();
-    if (c.local && device.server?.running != true) return _serverStopped();
     final retrying = stage == AppStage.unreachable && identical(config, c);
     if (!retrying) recovery.reset();
     final opening = ++_attempt;
@@ -875,20 +797,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       return stage != AppStage.unreachable;
     }
     final attempt = _attempt;
-    if (c.local && device.server?.running != true) {
-      try {
-        final server = device.server!;
-        if (server.url != c.baseUrl || !server.bundled) return false;
-        await server.start();
-        if (attempt != _attempt || !identical(c, config)) return true;
-        if (server.setupCode != null) {
-          await open(c.withToken(null));
-          return stage != AppStage.unreachable;
-        }
-      } catch (_) {
-        return false;
-      }
-    }
     if (stage == AppStage.unreachable) {
       await open(c);
       return stage != AppStage.unreachable;
@@ -1038,12 +946,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     bool valid() => attempt == _attempt && current();
     final saved = await _store.load().timeout(_initLimit);
     if (!valid()) return;
-    final c = saved != null && !saved.local && saved.baseUrl == address
-        ? saved
-        : CoreConfig(baseUrl: address);
+    final c = saved != null && saved.baseUrl == address ? saved : CoreConfig(baseUrl: address);
     final verified = await CoreApi(c).status().timeout(const Duration(seconds: 12));
-    if (!valid()) return;
-    await device.server?.stop();
     if (!valid()) return;
     await _persist(c);
     if (valid()) await open(c, verified: verified);
@@ -1065,7 +969,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     recovery.reset();
     confirmation = null;
     signedOut = false;
-    if (config!.local) device.server?.setupCode = null;
     setupTicket = null;
     if (status case final s? when !s.configured) status = ServerStatus.afterSetup(s);
     final next = config!.withToken(token);
@@ -1095,7 +998,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     final c = config;
     if (c == null || !hasSession) return;
     if (isConnect) return _endSession(c, expired: false);
-    if (!c.local || device.server?.running == true) unawaited(_revoke(c));
+    unawaited(_revoke(c));
     await _endSession(c, expired: false);
   }
 
@@ -1163,7 +1066,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       return;
     }
     if (ending != _attempt) return;
-    if (status != null && (!c.local || device.server?.running == true)) {
+    if (status != null) {
       _set(AppStage.login);
     } else {
       error = null;
@@ -1182,14 +1085,12 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       await _forgetDeveloper();
       if (changing != _attempt) return;
       signedOut = false;
-      // Drop the capture channel and stop recovery before stopping the child.
+      // Drop the capture channel and stop recovery before disconnecting envd.
       // Otherwise its disconnect can race a reconnect during server switching.
       device.link.onOffline = null;
       _set(AppStage.loading);
       recovery.reset();
       await device.computer?.signedOut();
-      if (changing != _attempt) return;
-      await device.server?.stop();
       if (changing != _attempt) return;
       await _persist(null);
       if (changing != _attempt) return;
@@ -1212,8 +1113,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       stage == AppStage.loading ||
       _running != null ||
       _archiving.isNotEmpty ||
-      ((stage == AppStage.ready || device.server?.running == true || device.computer?.enabled == true) &&
-          !activity.hasSnapshot) ||
+      ((stage == AppStage.ready || device.computer?.enabled == true) && !activity.hasSnapshot) ||
       activity.all.any((a) => a.state == 'running' || a.state == 'waiting');
 
   String? _running;
@@ -1767,11 +1667,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     // The device connection follows the signed-in session.
     activity.connect(!isDemo && s == AppStage.ready ? api : null);
     final signedIn = !isDemo && !isConnect && s == AppStage.ready ? config : null;
-    device.link.connectTo(
-      signedIn,
-      accountId: accountId,
-      host: signedIn?.local == true ? device.server : null,
-    );
+    device.link.connectTo(signedIn, accountId: accountId);
     notifyListeners();
   }
 }

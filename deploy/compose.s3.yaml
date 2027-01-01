@@ -1,0 +1,11 @@
+# Replace local object storage only. Keep peer PostgreSQL and the local Vault key.
+services:
+  core:
+    environment:
+      CORE_FILES_S3_BUCKET: ${CORE_FILES_S3_BUCKET:?set S3 bucket}
+      AWS_REGION: ${AWS_REGION:?set AWS region}
+      AWS_ENDPOINT:
+      AWS_ALLOW_HTTP:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:

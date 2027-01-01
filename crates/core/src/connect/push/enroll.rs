@@ -254,7 +254,7 @@ mod tests {
         async fn new() -> anyhow::Result<Self> {
             let dir = tempfile::tempdir()?;
             let store =
-                Store::new(Db::connect(&unum_proto::sqlite::url(&dir.path().join("enroll.db"))).await?);
+                Store::new(Db::connect(&unum_test_db::for_path(&dir.path().join("enroll.db")).await?).await?);
             let session = store.create_session("phone", None).await?.0.id;
             let fp = URL_SAFE_NO_PAD.encode([3; 32]);
             assert!(store.register_connect_device(session, &fp, true, false).await?);

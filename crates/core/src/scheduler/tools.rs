@@ -264,6 +264,8 @@ pub async fn call(turn: &Turn<'_>, name: &str, args: &Value) -> Result<String> {
                 action: Some(name.replace('_', " ")),
                 remember_chat: false,
                 remember_service: false,
+                subject: None,
+                remember_tool: false,
             })
             .await;
         ensure!(matches!(answer, Some(Answer::Approved)), "User did not approve");

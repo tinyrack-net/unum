@@ -351,3 +351,33 @@ pub type PodBrowserQuery = PodRevisionQuery;
 fn allowed() -> bool {
     true
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodBridgeInput {
+    pub revision: i64,
+    pub generation: Option<i64>,
+    pub request: PodRequest,
+    #[serde(default)]
+    pub stream: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PodBridgeOutput {
+    #[serde(flatten)]
+    pub output: PodHttpOutput,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<uuid::Uuid>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodStreamRequest {
+    pub stream: uuid::Uuid,
+    pub revision: i64,
+    pub part: u64,
+    pub cancel: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PodStreamReply {
+    pub done: bool,
+    pub chunk: String,
+}

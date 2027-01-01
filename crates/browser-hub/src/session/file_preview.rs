@@ -5,7 +5,7 @@ use super::{
     pod_capture::{command, isolated_frame, offline},
 };
 use anyhow::{Context, Result, bail, ensure};
-use cdp::Cdp;
+use cdp::{BrowserContext, Cdp};
 use pulldown_cmark::{Event, Options, Parser, html};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -91,15 +91,11 @@ impl Services {
         let limit = if view.script.is_some() { 20 } else { 10 };
         let source =
             if is_markdown { tokio::task::spawn_blocking(move || markdown(&source)).await?? } else { source };
-        // On cancellation, dropping the context closes the socket (Chrome
-        // disposeOnDetach) or private pipe (embedded reaper owns the child).
+        // Cancellation closes the socket and disposes this isolated context via disposeOnDetach.
         timeout(Duration::from_secs(limit), async {
-            let (context, page, reaper) = self.open_page(true).await?;
+            let (context, page) = BrowserContext::open_offline(&self.cdp_url).await?;
             let result = capture(&page, source, view).await;
             context.dispose().await?;
-            if let Some(reaper) = reaper {
-                reaper.await?;
-            }
             result
         })
         .await

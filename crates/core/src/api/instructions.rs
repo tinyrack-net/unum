@@ -75,7 +75,7 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_returns_new_revision_and_distinguishes_conflicts() -> anyhow::Result<()> {
-        let store = Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let mut initial = store.agent_profiles().await?;
         let Ok(Json(saved)) = save_profiles(&store, initial.clone()).await else { panic!("save failed") };
         assert_eq!(saved.revision, initial.revision + 1);

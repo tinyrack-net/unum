@@ -76,7 +76,46 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - name: Prepare test dependencies in the runner workspace
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pg-tests"
+          "$RUNNER_TEMP/pg-tests/bin/pip" install --only-binary=:all: 'psycopg[binary]>=3.2' 'websockets>=14' argon2-cffi cryptography
+          echo "$RUNNER_TEMP/pg-tests/bin" >> "$GITHUB_PATH"
+          # Use the runner's PostgreSQL 18 installation if present. Otherwise
+          # download authenticated PGDG packages into a private apt directory.
+          if test -x /usr/lib/postgresql/18/bin/initdb; then
+            echo 'UNUM_TEST_PG_ROOT=/usr' >> "$GITHUB_ENV"
+          else
+            work="$RUNNER_TEMP/unum-pg"
+            mkdir -p "$work/lists/partial"
+            cd "$work"
+            curl -fsS https://www.postgresql.org/media/keys/ACCC4CF8.asc -o pgdg.asc
+            gpg --show-keys --with-colons pgdg.asc | grep -q 'B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8'
+            echo "deb [signed-by=$work/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > pgdg.list
+            opts=(-o Dir::Etc::sourcelist="$work/pgdg.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$work/lists")
+            apt-get "${opts[@]}" update
+            apt-get "${opts[@]}" download postgresql-18 postgresql-client-18
+            for package in *.deb; do dpkg-deb -x "$package" .; done
+            echo "UNUM_TEST_PG_ROOT=$work/usr" >> "$GITHUB_ENV"
+          fi
+      - name: Test workspace against private PostgreSQL
+        run: |
+          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- cargo test --locked --workspace
+          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- bash -ec '
+            for test in native_managed_roles native_tls_scram native_radar_roundtrip native_capsule_roundtrip native_capsule_load retired_store_is_fenced_and_preserved postgres_connect_to_resources; do
+              options=()
+              case "$test" in
+                native_tls_scram) options=(--tls);;
+                native_radar_roundtrip) options=(--restart-radar);;
+                retired_store_is_fenced_and_preserved) options=(--restart-retirement);;
+              esac
+              python3 -B tools/pg-capsule-fixture/fixture.py --root "$UNUM_TEST_PG_ROOT" "${options[@]}" -- cargo test --locked -p unum-core --bin unum-server "$test" -- --ignored
+            done'
+          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- python3 -B scripts/test_verify_external.py
+          cargo build --locked -p unum-core --bin unum-server
+          python3 -B scripts/test_accounts.py
+          python3 -B scripts/mock_oidc.py
       - name: Verify data upgrades on PostgreSQL
         run: scripts/test-migrations
 
@@ -271,7 +310,7 @@ jobs:
           REVISION: ${{ github.sha }}
         run: bash scripts/release/images.sh publish
 
-  # Validate standalone envd archives without building desktop servers on PRs.
+  # Validate standalone envd archives.
   envd:
     if: github.event_name == 'pull_request'
     needs: version
@@ -289,7 +328,6 @@ jobs:
       platform: ${{ matrix.platform }}
       runner: ${{ matrix.runner }}
       version: ${{ needs.version.outputs.version }}
-      package: false
 
   installation-bundles:
     needs: publish-preview

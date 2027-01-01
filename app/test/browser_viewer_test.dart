@@ -525,7 +525,7 @@ void main() {
     hub.event({'type': 'return_refused', 'seq': 3});
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('clear the password field'), findsOneWidget);
+    expect(find.textContaining('clear all passwords and text you entered'), findsOneWidget);
     await t.tap(find.text('Dismiss'));
     await t.pump();
     expect(find.byType(TRAlert), findsNothing);

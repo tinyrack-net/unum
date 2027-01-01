@@ -516,7 +516,7 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_commits_before_stop_and_replay_cannot_stop_replacement() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         db.patch_chat_settings(ChatSettingsPatch {
             follow_up_mode: Some(QueueMode::All),
             ..Default::default()
@@ -560,7 +560,7 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_after_finish_bypasses_pause_once_but_explicit_stop_wins() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db).await?.create("test", None).await?;
         start(&c).await?;
         let later = enqueue(&c, "later", true).await?;
@@ -585,7 +585,7 @@ mod tests {
 
     #[tokio::test]
     async fn steering_batches_respect_fifo_holds_and_live_mode_changes() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         start(&c).await?;
         let a = enqueue(&c, "A", true).await?;
@@ -630,7 +630,7 @@ mod tests {
 
     #[tokio::test]
     async fn follow_up_all_uses_head_session_and_stops_at_edit() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         let head = enqueue(&c, "first", false).await?;
         let second = enqueue(&c, "leftover steer", true).await?;
@@ -671,7 +671,7 @@ mod tests {
 
     #[tokio::test]
     async fn late_invalid_reference_rolls_back_entire_follow_up_batch() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         db.patch_chat_settings(ChatSettingsPatch {
             follow_up_mode: Some(QueueMode::All),
             ..Default::default()
@@ -707,7 +707,7 @@ mod tests {
 
     #[tokio::test]
     async fn reattach_direct_preserves_order_images_and_branch_visibility() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let files =
             crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let chats = Conversations::load(db.clone()).await?;
@@ -738,12 +738,13 @@ mod tests {
         let ids = vec![image.id, fresh.id, old.id];
         let refs = vec![old.id, image.id];
         sqlx::query(
-            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
         assert!(direct(&child, ids.clone(), refs.clone()).await.is_err());
-        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail ON conversation_entries").execute(&db.pool).await?;
         assert_eq!(child.active_history().2.len(), 1);
         assert!(files.get(child.id, fresh.id).await.is_err());
         direct(&child, ids.clone(), refs).await?;
@@ -772,7 +773,7 @@ mod tests {
 
     #[tokio::test]
     async fn reattach_queue_replay_steering_and_deleted_reference() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let files =
             crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let chats = Conversations::load(db.clone()).await?;
@@ -825,7 +826,7 @@ mod tests {
 
     #[tokio::test]
     async fn single_eligible_messages_do_not_require_readable_settings() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         start(&c).await?;
         let later = enqueue(&c, "later", false).await?;
@@ -847,7 +848,7 @@ mod tests {
 
     #[tokio::test]
     async fn atomic_steering_reservations_and_replay() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let files =
             crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let chats = Conversations::load(db.clone()).await?;
@@ -876,7 +877,8 @@ mod tests {
         assert!(files.list(c.id).await?.is_empty());
         let mut events = c.open().events;
         sqlx::query(
-            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
@@ -886,7 +888,7 @@ mod tests {
         assert_eq!(Queue::load(&db, c.id).await?.pending.len(), 3);
         assert!(files.list(c.id).await?.is_empty());
         assert!(events.try_recv().is_err());
-        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail ON conversation_entries").execute(&db.pool).await?;
         assert!(c.apply_steering().await?);
         assert!(!c.apply_steering().await?);
         assert!(
@@ -908,7 +910,7 @@ mod tests {
     #[tokio::test]
     async fn edit_reservation_guards_delivery_without_overriding_stop() -> Result<()> {
         use QueueAction::*;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db).await?;
         let c = chats.create("edit", None).await?;
         start(&c).await?;
@@ -934,7 +936,7 @@ mod tests {
     #[tokio::test]
     async fn revisions_stop_and_followup_order() -> Result<()> {
         use QueueAction::*;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;

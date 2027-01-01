@@ -162,7 +162,7 @@ impl Update {
         let backup = self.stage.join("original");
         let next = self.stage.join("next");
         if let Some(setup) = &self.setup {
-            // A lingering server/CEF child must release the installed binaries first.
+            // A lingering desktop or envd process must release the installed binaries first.
             retry(|| {
                 for p in files {
                     if matches!(p.extension().and_then(|s| s.to_str()), Some("exe" | "dll" | "so")) {

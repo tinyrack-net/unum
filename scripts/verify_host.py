@@ -56,3 +56,13 @@ def native(cmd, *, windows=os.name == 'nt'):
         elif sys.platform == 'linux' and (shutil.which(argv[0]) or '').startswith('/mnt/'):
             raise SystemExit('Use a Linux Flutter SDK in WSL')
     return argv, extra
+
+
+def postgres_fixture(argv, env):
+    """Wrap Linux database tests only; never consult a deployment URL."""
+    if env.get('UNUM_TEST_CLUSTER_URL'):
+        return argv
+    root = env.get('UNUM_TEST_PG_ROOT')
+    if not root or not sys.platform.startswith('linux'):
+        raise RuntimeError('Database tests require Linux with UNUM_TEST_PG_ROOT pointing to a PostgreSQL 18 usr tree')
+    return [sys.executable, '-B', 'tools/pg-capsule-fixture/workspace.py', '--root', root, '--', *argv]

@@ -1,0 +1,34 @@
+<main lang="ko">
+  <header>
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8"/><path d="M16 16 26 6"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>
+    <h1>기술 레이더</h1><span id="round"></span>
+    <button class="primary" id="collect"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg><span>수집하기</span></button>
+  </header>
+  <div role="alert" id="error"></div>
+  <div class="layout">
+    <aside>
+      <details id="sources" open>
+        <summary>수집 소스 <span id="selected"></span></summary>
+        <div id="choices"></div>
+      </details>
+      <div id="report" role="status"></div>
+    </aside>
+    <section aria-label="기사 목록">
+      <form id="search">
+        <input id="query" type="search" placeholder="기사 검색" aria-label="검색어" maxlength="120">
+        <input id="tag" placeholder="# 태그" aria-label="태그 필터" maxlength="64">
+        <button>검색</button>
+      </form>
+      <nav><button id="all" aria-pressed="true">전체</button><button id="saved" aria-pressed="false">저장한 글</button><span id="count" role="status"></span></nav>
+      <div id="list"></div>
+    </section>
+  </div>
+  <dialog aria-labelledby="editTitle">
+    <form id="edit">
+      <h2 id="editTitle">태그 편집</h2><p id="headline"></p>
+      <label>태그 (쉼표로 구분)<input id="tags" autofocus autocomplete="off"></label>
+      <div id="editError" role="alert"></div>
+      <footer><button type="button" id="cancel">취소</button><button class="primary">적용</button></footer>
+    </form>
+  </dialog>
+</main>

@@ -1,12 +1,4 @@
-//! Database access. One code path for SQLite and Postgres through sqlx's
-//! `Any` driver; each backend has its own migration directory so DDL can use
-//! the dialect it needs.
-//!
-//! `DATABASE_URL` picks the backend:
-//! * `sqlite:///data/core.db` (default, created when missing)
-//! * `postgres://user:pass@host/db`
-//!
-//! Queries use `$1`-style placeholders, which both backends accept.
+//! Core uses PostgreSQL.
 
 use std::{
     collections::HashMap,
@@ -24,15 +16,12 @@ use sqlx::{
 };
 use tracing::info;
 
-static SQLITE: Migrator = sqlx::migrate!("./migrations/sqlite");
 static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
 
 #[derive(Clone)]
 pub struct Db {
     pub owner: Uuid,
     pub pool: AnyPool,
-    /// Selects dialect-specific SQL, e.g. the transcript search index.
-    pub sqlite: bool,
     pub(crate) chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     // Shared by HTTP, agent and background writers. Never retain conversations via the database.
     sidebar: Sidebars,
@@ -69,52 +58,36 @@ impl Db {
 
     #[cfg(test)]
     pub async fn migrate(&self) -> Result<()> {
-        migrate_pool(&self.pool, self.sqlite, None).await
+        migrate_pool(&self.pool, None).await
     }
 
     async fn connect_to(url: &str, target: Option<i64>) -> Result<Self> {
         install_default_drivers();
-        let sqlite = url.starts_with("sqlite:");
-        let url = if sqlite && !url.contains("mode=") {
-            // Create the file on first start.
-            format!("{url}{}mode=rwc", if url.contains('?') { "&" } else { "?" })
-        } else {
-            url.to_string()
-        };
-        if let Some(path) = unum_proto::sqlite::path(&url)
-            && let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(dir).await.ok();
-        }
-        let options = AnyConnectOptions::from_str(&url).context("invalid DATABASE_URL")?;
+        anyhow::ensure!(
+            url.starts_with("postgres://") || url.starts_with("postgresql://"),
+            "Core requires PostgreSQL"
+        );
+        let options = AnyConnectOptions::from_str(url).context("invalid DATABASE_URL")?;
         let pool = AnyPoolOptions::new()
-            // SQLite serializes writers; one connection avoids "database is
-            // locked" under concurrent turns.
-            .max_connections(if sqlite { 1 } else { 10 })
+            .max_connections(10)
             .connect_with(options)
             .await
-            .with_context(|| format!("connect {}", redact(&url)))?;
-        if sqlite {
-            sqlx::query("PRAGMA journal_mode = WAL").execute(&pool).await?;
-            sqlx::query("PRAGMA foreign_keys = ON").execute(&pool).await?;
-        }
-        migrate_pool(&pool, sqlite, target).await.context("database migration failed")?;
-        info!(backend = if sqlite { "sqlite" } else { "postgres" }, "database ready");
+            .context("connect Core database")?;
+        migrate_pool(&pool, target).await.context("database migration failed")?;
+        info!(backend = "postgres", "database ready");
         Ok(Self {
             owner: crate::PRIMARY,
             pool,
-            sqlite,
             chat_settings_lock: Default::default(),
             sidebar: Default::default(),
         })
     }
 }
 
-async fn migrate_pool(pool: &AnyPool, sqlite: bool, target: Option<i64>) -> Result<()> {
-    let migrator = if sqlite { &SQLITE } else { &POSTGRES };
+async fn migrate_pool(pool: &AnyPool, target: Option<i64>) -> Result<()> {
+    let migrator = &POSTGRES;
     let target = target.unwrap_or(i64::MAX);
-    if !sqlite && target >= 33 {
+    if target >= 33 {
         // Keep the published migration and its SQLx checksum intact. Only legacy
         // arrays need this bridge; migration 33 drops the source columns.
         POSTGRES.run_to(32, pool).await?;
@@ -128,27 +101,41 @@ async fn migrate_pool(pool: &AnyPool, sqlite: bool, target: Option<i64>) -> Resu
     Ok(())
 }
 
-/// Hides a password in a connection URL for logs and errors.
-fn redact(url: &str) -> String {
-    match (url.find("://"), url.find('@')) {
-        (Some(scheme), Some(at)) if at > scheme => {
-            let creds = &url[scheme + 3..at];
-            match creds.find(':') {
-                Some(colon) => format!("{}{}:***{}", &url[..scheme + 3], &creds[..colon], &url[at..]),
-                None => url.to_string(),
-            }
-        }
-        _ => url.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "fresh isolated tools/pg-capsule-fixture only"]
+    async fn postgres_connect_to_resources() -> Result<()> {
+        let url = std::env::var("UNUM_TEST_PG_CORE")?;
+        anyhow::ensure!(
+            url.starts_with("postgres://core@localhost:") && url.contains("/lab?host=/tmp/unum-pg-")
+        );
+        let db = Db::connect_until(&url, 65).await?;
+        let migrations = async |db: &Db| {
+            sqlx::query_as::<_,(i64,String)>("SELECT version,encode(checksum,'hex') FROM _sqlx_migrations WHERE version<=65 AND success ORDER BY version").fetch_all(&db.pool).await
+        };
+        let baseline = migrations(&db).await?;
+        assert_eq!(baseline.len(), 65);
+        sqlx::query("INSERT INTO connect_settings(slot,enabled,remote_access_enabled,mobile_notifications_enabled,origin,policy,revision) VALUES(1,1,0,1,'https://test.invalid',2,7) ON CONFLICT(slot) DO UPDATE SET enabled=1,remote_access_enabled=0,mobile_notifications_enabled=1,origin=excluded.origin,policy=2,revision=7").execute(&db.pool).await?;
+        db.pool.close().await;
+        for _ in 0..2 {
+            let db = Db::connect(&url).await?;
+            assert_eq!(migrations(&db).await?, baseline);
+            let state:(i64,i64,i64)=sqlx::query_as("SELECT remote_access_enabled,mobile_notifications_enabled,revision FROM connect_settings WHERE slot=1").fetch_one(&db.pool).await?;
+            assert_eq!(state, (0, 1, 7));
+            assert!(sqlx::query_scalar::<_,bool>("SELECT to_regclass('public.runtime_resource_history') IS NOT NULL AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=66 AND success) AND to_regclass('public.unum_capsule_stores') IS NOT NULL AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=67 AND success)").fetch_one(&db.pool).await?);
+            db.pool.close().await;
+        }
+        Ok(())
+    }
+
     #[test]
-    fn redacts_passwords() {
-        assert_eq!(redact("postgres://unum:secret@db/unum"), "postgres://unum:***@db/unum");
-        assert_eq!(redact("sqlite:///data/core.db"), "sqlite:///data/core.db");
+    fn migration_versions_are_unique() {
+        let mut versions = std::collections::HashSet::new();
+        for migration in POSTGRES.iter() {
+            assert!(versions.insert(migration.version));
+        }
     }
 }

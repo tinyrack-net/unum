@@ -572,7 +572,7 @@ mod tests {
     async fn child_history_is_private_and_restart_interrupts_unfinished_work() -> Result<()> {
         use crate::{chat::Conversations, db::Db, llm::Message};
         use unum_proto::client::TranscriptItem;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conversations = Conversations::load(db.clone()).await?;
         let parent = conversations.create("parent", None).await?;
         let child = parent.child("delegated task".into());

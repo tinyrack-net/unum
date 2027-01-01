@@ -264,8 +264,8 @@ def _rules(files):
                 tasks.add("browser")
             if crate in ("env-hub", "envd", "runtime") or "/api" in f:
                 tasks.add("e2e")
-        elif f.startswith("native/browser/"):
-            tasks.update(["rust:browser-hub", "rust:cdp", "browser"])
+        elif f.startswith("native/") and not p.exists():
+            tasks.update(["desktop-linux", "desktop-windows"])
         elif f.startswith("deploy/") or f == ".dockerignore":
             tasks.update(["compose", "e2e"])
         elif f.startswith("scripts/"):
@@ -274,7 +274,7 @@ def _rules(files):
                 tasks.update(['queue', 'mcp-refresh', 'desktop-linux', 'external', 'ui-browser'])
             if f in ("scripts/test_accounts.py", "scripts/mock_oidc.py"):
                 tasks.add("accounts")
-            if f in ('scripts/external_check.py', 'scripts/external-check.sh'):
+            if f in ('scripts/external_check.py', 'scripts/external-check.sh', 'scripts/wal_probe.py'):
                 tasks.add('external')
             if f in ('scripts/native_integration.py', 'scripts/native_stack.py', 'scripts/native_build.py'):
                 tasks.update(['queue', 'vault', 'ui-models', 'ui-mcp'])
@@ -283,7 +283,9 @@ def _rules(files):
                 tasks.update(ENVD_SUITES - {'e2e'})
             if f == 'scripts/android_native.py':
                 tasks.add('android')
-            if f == 'scripts/windows_native.py':
+            if f in ('scripts/desktop-build.sh', 'scripts/native_build.py', 'scripts/integration_build.py'):
+                tasks.add('desktop-linux')
+            if f in ('scripts/windows_native.py', 'scripts/desktop-build.ps1'):
                 tasks.add('desktop-windows')
             if f == 'scripts/integration_native.py':
                 tasks.update(['android', 'desktop-linux', 'desktop-windows'])
@@ -442,6 +444,7 @@ def commands(tasks, check, *, local=False, transport="container"):
             "capture",
             "windows-test.sh",
             "android-test.sh",
+            "desktop-build.sh",
             "desktop-windows.sh",
             "browser-check.sh",
             "stack.sh",
@@ -529,9 +532,6 @@ def commands(tasks, check, *, local=False, transport="container"):
     if "flutter:all" in tasks:
         tests = []
     if tests or "flutter:all" in tasks:
-        if "flutter:all" in tasks or "test/local_server_test.dart" in tests:
-            if "accounts" not in tasks:
-                yield ".", ["cargo", "build", "-p", "unum-core"]
         yield "app", ["flutter", "test", *sorted(set(tests))]
     if 'renderer' in tasks:
         yield '.', ['uv', 'run', '-q', 'scripts/ui/renderer_gate.py']

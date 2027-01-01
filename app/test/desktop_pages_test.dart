@@ -7,17 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
-import 'package:unum_app/src/device/local_server.dart';
+import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/pages/this_device_page.dart';
+import 'package:unum_app/src/session.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/connect_page.dart';
-import 'package:unum_app/src/pages/local_server_settings.dart';
-import 'package:unum_app/src/session.dart';
-
-class _TestServer extends LocalServer {
-  _TestServer(this.browserBundled);
-  @override
-  final bool browserBundled;
-}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,7 +28,7 @@ void main() {
   });
   for (final width in [390.0, 1280.0]) {
     for (final dark in [false, true]) {
-      testWidgets('desktop host controls at $width, dark=$dark', (t) async {
+      testWidgets('direct server entry at $width, dark=$dark', (t) async {
         await t.binding.setSurfaceSize(Size(width, 800));
         addTearDown(() => t.binding.setSurfaceSize(null));
         final key = GlobalKey();
@@ -68,66 +62,33 @@ void main() {
           await capture(name);
         }
 
-        bool start = false;
+        String? connected;
         await render(
           ConnectPage(
-            onLocal: () async {
-              start = true;
-            },
-            onConnect: (_, _) async {
-              fail('unexpected remote connection');
+            onConnect: (url, _) async {
+              connected = url;
             },
           ),
           'connect',
         );
-        await t.tap(find.text('Run a server on this computer'));
-        expect(start, isTrue);
-        final bundled = width > 600;
-        final session = AppSession(localServer: _TestServer(bundled));
-        await render(
-          Scaffold(
-            body: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: LocalServerSettings(session: session),
-              ),
-            ),
-          ),
-          'server',
-        );
-        expect(t.widget<TRSwitch>(find.byType(TRSwitch)).checked, isFalse);
-        final backend = find.byType(TRSelect<BrowserBackend>);
-        expect(t.widget<TRSelect<BrowserBackend>>(backend).inlineValue, isTrue);
-        final l = t.element(backend).l10n;
-        expect(find.text(l.desktopShareHint), findsOneWidget);
-        expect(find.text(l.desktopRestartHint), findsOneWidget);
-        expect(find.widgetWithText(TRNavigationRow, l.desktopShareHint), findsNothing);
-        final button = find.widgetWithText(TRButton, 'Save and restart server');
-        expect(t.widget<TRButton>(button).onPressed, isNull);
-        expect(find.byType(EditableText), findsNothing);
-        await t.tap(find.text('Disabled'));
+        final input = find.byType(EditableText);
+        expect(input, findsOneWidget);
+        await t.enterText(input, 'unum.example.test');
         await t.pumpAndSettle();
-        expect(find.text('Bundled browser'), bundled ? findsOneWidget : findsNothing);
-        await capture('server-options');
-        if (bundled) {
-          await t.tap(find.text('Bundled browser'));
-          await t.pumpAndSettle();
-          expect(t.widget<TRButton>(button).onPressed, isNotNull);
-          expect(find.byType(EditableText), findsNothing);
-          await t.tap(find.text('Bundled browser'));
-          await t.pumpAndSettle();
+        final l = t.element(input).l10n;
+        await t.tap(find.widgetWithText(TRButton, l.authConnect));
+        await t.pumpAndSettle();
+        expect(connected, 'https://unum.example.test');
+        final session = AppSession()..config = CoreConfig(baseUrl: connected!);
+        addTearDown(session.dispose);
+        session.device.computer?.discoverForTest = () async => const [];
+        await render(Scaffold(body: ThisDeviceSettings(session: session)), 'this-device');
+        expect(find.text(connected!), findsOneWidget);
+        if (session.device.computer != null) {
+          expect(find.text(l.thisUseThisComputer), findsWidgets);
+          expect(session.device.computer!.enabled, isFalse);
         }
-        await t.tap(find.text('External Chrome'));
-        await t.pumpAndSettle();
-        expect(t.widget<TRButton>(button).onPressed, isNull);
-        await t.enterText(find.byType(EditableText), 'https://localhost:9222');
-        await t.pumpAndSettle();
-        expect(t.widget<TRButton>(button).onPressed, isNull);
-        await t.enterText(find.byType(EditableText), 'http://localhost:9222');
-        await t.pumpAndSettle();
-        expect(t.widget<TRButton>(button).onPressed, isNotNull);
-        await capture('server-external');
-      }, skip: !(Platform.isLinux || Platform.isWindows));
+      });
     }
   }
 }

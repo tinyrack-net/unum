@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use sqlx::{
-    AnyPool, Row,
-    any::{AnyConnectOptions, AnyPoolOptions, AnyRow, install_default_drivers},
+    PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions, PgRow},
 };
 use unum_proto::vault::{SecretInfo, SecretKind};
 use uuid::Uuid;
@@ -25,7 +25,7 @@ type Notify = Box<dyn Fn(Uuid) + Send + Sync>;
 pub struct Store {
     pub(crate) owner: Uuid,
     pub(crate) on_change: Arc<OnceLock<Notify>>,
-    pub(crate) pool: AnyPool,
+    pub(crate) pool: PgPool,
     sealer: Arc<Sealer>,
     system_access: bool,
 }
@@ -71,7 +71,7 @@ fn aad(owner: Uuid, id: Uuid, kind: SecretKind) -> Vec<u8> {
     format!("unum-vault/v1/{id}/{}", kind_str(kind)).into_bytes()
 }
 
-fn info_from(row: &AnyRow) -> Result<SecretInfo> {
+fn info_from(row: &PgRow) -> Result<SecretInfo> {
     Ok(SecretInfo {
         id: row.get::<String, _>("id").parse()?,
         kind: kind_from(&row.get::<String, _>("kind"))?,
@@ -92,7 +92,7 @@ const METADATA: &str = "SELECT s.id, s.kind, s.name, s.fields, s.created_at,
     AND (CAST($3 AS BIGINT) = 0 OR (s.kind <> 'browser_state' AND s.draft = 0))
     ORDER BY s.name, s.id, o.ordinal";
 
-fn metadata(rows: Vec<AnyRow>) -> Result<Vec<SecretInfo>> {
+fn metadata(rows: Vec<PgRow>) -> Result<Vec<SecretInfo>> {
     let mut infos: Vec<SecretInfo> = Vec::new();
     for row in rows {
         let id: Uuid = row.try_get::<String, _>("id")?.parse()?;
@@ -106,12 +106,12 @@ fn metadata(rows: Vec<AnyRow>) -> Result<Vec<SecretInfo>> {
     Ok(infos)
 }
 
-async fn register(conn: &mut sqlx::AnyConnection, id: Uuid, key: &str) -> Result<()> {
+async fn register(conn: &mut sqlx::PgConnection, id: Uuid, key: &str) -> Result<()> {
     sqlx::query("INSERT INTO connector_registrations(secret_id,registration) VALUES ($1,$2) ON CONFLICT(secret_id) DO UPDATE SET registration=excluded.registration").bind(id.to_string()).bind(key).execute(conn).await?;
     Ok(())
 }
 
-async fn write_origins(conn: &mut sqlx::AnyConnection, id: Uuid, origins: &[String]) -> Result<()> {
+async fn write_origins(conn: &mut sqlx::PgConnection, id: Uuid, origins: &[String]) -> Result<()> {
     sqlx::query("DELETE FROM secret_origins WHERE secret_id = $1")
         .bind(id.to_string())
         .execute(&mut *conn)
@@ -135,30 +135,17 @@ impl Store {
     }
 
     pub async fn connect(url: &str, sealer: Sealer) -> Result<Self> {
-        install_default_drivers();
-        let sqlite = url.starts_with("sqlite:");
-        let url = if sqlite && !url.contains("mode=") {
-            format!("{url}{}mode=rwc", if url.contains('?') { "&" } else { "?" })
-        } else {
-            url.to_string()
-        };
-        if let Some(path) = unum_proto::sqlite::path(&url)
-            && let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(dir).await.ok();
-        }
-        let options: AnyConnectOptions = url.parse().context("invalid database URL")?;
-        let pool = AnyPoolOptions::new()
-            .max_connections(if sqlite { 1 } else { 5 })
+        anyhow::ensure!(
+            url.starts_with("postgres://") || url.starts_with("postgresql://"),
+            "Vault requires PostgreSQL"
+        );
+        let options: PgConnectOptions = url.parse().context("invalid database URL")?;
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
             .connect_with(options)
             .await
             .context("connect vault database")?;
-        let migrator = if sqlite {
-            sqlx::migrate!("./migrations/sqlite")
-        } else {
-            sqlx::migrate!("./migrations/postgres")
-        };
+        let migrator = sqlx::migrate!("./migrations/postgres");
         migrator.run(&pool).await?;
         Ok(Self {
             owner: PRIMARY,
@@ -250,7 +237,7 @@ impl Store {
 
     async fn read_info(
         &self,
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         id: Uuid,
         listed: bool,
     ) -> Result<Option<SecretInfo>> {
@@ -389,7 +376,7 @@ impl Store {
 
     async fn finish_edit(
         &self,
-        mut tx: sqlx::Transaction<'_, sqlx::Any>,
+        mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
         id: Uuid,
         changed: u64,
         origins: Option<&[String]>,
@@ -488,7 +475,7 @@ impl Store {
 
     pub(crate) async fn write_fields(
         &self,
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         id: Uuid,
         kind: SecretKind,
         fields: &BTreeMap<String, String>,
@@ -574,7 +561,7 @@ impl Store {
 
 #[tokio::test]
 async fn notify_only_committed_secret_changes() -> Result<()> {
-    let store = Store::connect("sqlite::memory:", Sealer::new([1; 32])).await?;
+    let store = Store::connect(&unum_test_db::fresh().await?, Sealer::new([1; 32])).await?;
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     assert!(store.on_change.set(Box::new(move |owner| tx.send(owner).unwrap())).is_ok());
     let fields = BTreeMap::new();
@@ -595,7 +582,7 @@ async fn notify_only_committed_secret_changes() -> Result<()> {
 
 #[tokio::test]
 async fn drafts_are_unlisted_and_only_drafts_can_be_discarded() -> Result<()> {
-    exercise_drafts("sqlite::memory:").await
+    exercise_drafts(&unum_test_db::fresh().await?).await
 }
 
 #[tokio::test]
@@ -644,7 +631,7 @@ mod accounts {
 
     #[tokio::test]
     async fn connect_protection_is_system_only_and_never_repairs_a_damaged_pair() -> Result<()> {
-        let store = Store::connect("sqlite::memory:", Sealer::new([1; 32])).await?;
+        let store = Store::connect(&unum_test_db::fresh().await?, Sealer::new([1; 32])).await?;
         assert!(store.scoped(PRIMARY).with_connect_keys(true, |_, _| Ok(())).await.is_err());
         assert!(store.with_connect_keys(false, |_, _| Ok(())).await.is_err());
         let pair = store
@@ -681,7 +668,7 @@ mod accounts {
         use axum::http::StatusCode;
         use unum_proto::vault::PutSecret;
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        let (vault, _) = Vault::open(dir.clone(), Some("sqlite::memory:".into()), None).await?;
+        let (vault, _) = Vault::open(dir.clone(), Some(unum_test_db::fresh().await?), None).await?;
         let other = vault.scoped(Uuid::new_v4());
         let req = PutSecret {
             kind: SecretKind::ApiToken,
@@ -731,7 +718,7 @@ mod accounts {
     }
 
     #[tokio::test]
-    async fn scoped_sqlite() -> Result<()> {
+    async fn scoped_accounts_and_migration() -> Result<()> {
         exercise(None).await
     }
 
@@ -801,15 +788,12 @@ mod accounts {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let key = dir.join("master.key");
         let sealer = Sealer::from_key_file(&key, true)?;
-        let url =
-            postgres.clone().unwrap_or_else(|| unum_proto::sqlite::url(&dir.join("vault.db")) + "?mode=rwc");
-        install_default_drivers();
-        let pool = AnyPool::connect(&url).await?;
-        let migrator = if postgres.is_some() {
-            sqlx::migrate!("./migrations/postgres")
-        } else {
-            sqlx::migrate!("./migrations/sqlite")
+        let url = match &postgres {
+            Some(url) => url.clone(),
+            None => unum_test_db::for_path(&dir.join("vault")).await?,
         };
+        let pool = PgPool::connect(&url).await?;
+        let migrator = sqlx::migrate!("./migrations/postgres");
         migrator.run_to(1, &pool).await?;
         let id = Uuid::new_v4();
         let origin = "https://example.org";

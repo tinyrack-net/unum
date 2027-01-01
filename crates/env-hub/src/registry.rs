@@ -1,6 +1,6 @@
 //! SQL-backed environment registry.
 
-use sqlx::{AnyPool, Row, any::AnyPoolOptions};
+use sqlx::{PgPool, Row};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -26,38 +26,28 @@ pub const PRIMARY: Uuid = Uuid::from_u128(0x00000000_0000_4000_8000_000000000001
 
 pub struct Registry {
     owner: Uuid,
-    pool: AnyPool,
+    pool: PgPool,
 }
 
 impl Registry {
-    pub async fn load(dir: &Path, url: Option<&str>) -> Result<Self> {
-        sqlx::any::install_default_drivers();
-        let default_url;
-        let url = match url.filter(|s| !s.is_empty()) {
-            Some(url) => url,
-            None => {
-                tokio::fs::create_dir_all(dir).await?;
-                default_url = unum_proto::sqlite::url(&dir.join("hub.db"));
-                &default_url
-            }
+    pub async fn load(_dir: &Path, url: Option<&str>) -> Result<Self> {
+        #[cfg(any(test, feature = "test-postgres"))]
+        let test_url = match url {
+            None => Some(unum_test_db::for_path(&_dir.join("hub")).await?),
+            Some(_) => None,
         };
-        let sqlite = url.starts_with("sqlite:");
-        let url = if sqlite && !url.contains("mode=") {
-            format!("{url}{}mode=rwc", if url.contains('?') { "&" } else { "?" })
-        } else {
-            url.to_owned()
-        };
-        let pool = AnyPoolOptions::new()
-            .max_connections(if sqlite { 1 } else { 5 })
-            .connect(&url)
+        #[cfg(any(test, feature = "test-postgres"))]
+        let url = url.or(test_url.as_deref());
+
+        let url = url
+            .filter(|s| s.starts_with("postgres://") || s.starts_with("postgresql://"))
+            .context("hub PostgreSQL URL required")?;
+        let pool: PgPool = sqlx::pool::PoolOptions::new()
+            .max_connections(5)
+            .connect(url)
             .await
             .context("connect hub database")?;
-        let migrator = if sqlite {
-            sqlx::migrate!("./migrations/sqlite")
-        } else {
-            sqlx::migrate!("./migrations/postgres")
-        };
-        migrator.run(&pool).await?;
+        sqlx::migrate!("./migrations/postgres").run(&pool).await?;
         Ok(Self { pool, owner: PRIMARY })
     }
 
@@ -160,13 +150,8 @@ mod tests {
     use super::*;
 
     async fn upgrade(url: &str) -> Result<()> {
-        sqlx::any::install_default_drivers();
-        let pool = AnyPool::connect(url).await?;
-        let migrations = if url.starts_with("sqlite:") {
-            sqlx::migrate!("./migrations/sqlite")
-        } else {
-            sqlx::migrate!("./migrations/postgres")
-        };
+        let pool = PgPool::connect(url).await?;
+        let migrations = sqlx::migrate!("./migrations/postgres");
         migrations.run_to(1, &pool).await?;
         let token = new_token();
         let legacy = serde_json::json!({"enabled":true,"name":"workstation","provider":"node","token":token});
@@ -202,10 +187,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrade_sqlite() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let url = unum_proto::sqlite::url(&tmp.path().join("hub.db"));
-        upgrade(&format!("{url}?mode=rwc")).await
+    async fn upgrade_postgres() -> Result<()> {
+        upgrade(&unum_test_db::fresh().await?).await
     }
 
     #[tokio::test]
@@ -241,7 +224,7 @@ mod tests {
         db.update(&EnvRecord { enabled: false, ..rec.clone() }).await?;
         db.pool.close().await;
         let fresh = dir.join("empty");
-        let url = unum_proto::sqlite::url(&dir.join("hub.db"));
+        let url = unum_test_db::for_path(&dir.join("hub")).await?;
         let db = Registry::load(&fresh, Some(&url)).await?;
         let saved = db.get(&rec.name).await?.unwrap();
         assert_eq!(saved.token, rec.token);

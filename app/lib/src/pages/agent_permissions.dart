@@ -373,7 +373,7 @@ class _PermissionPageState extends State<PermissionPage> {
         for (final i in g.items) ...[
           i.key,
           // Shown on the tool itself, or inert once it is no longer read-only.
-          if (!profile && i.key.startsWith('service:')) 'read:${i.key}',
+          if (i.key.startsWith('service:') || (profile && i.reads)) 'read:${i.key}',
         ],
       ],
       '*',
@@ -505,7 +505,17 @@ List<PermissionGroup> _tools(
         PermissionItem(
           t.key,
           labels[t.key] ?? t.key,
-          reads: t.readOnly && t.key.startsWith('service:'),
+          reads:
+              t.readOnly &&
+              (t.key.startsWith('service:') ||
+                  const {
+                    'device_list',
+                    'time_now',
+                    'env_list',
+                    'skill_read',
+                    'skill_list',
+                    'skill_tree',
+                  }.contains(t.key)),
           global: t.global,
           description:
               help[t.key] ?? (labels.containsKey(t.key) || t.description.isEmpty ? null : t.description),

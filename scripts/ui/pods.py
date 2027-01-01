@@ -1,25 +1,32 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright", "httpx"]
+# dependencies = ["playwright", "httpx", "psycopg[binary]>=3.2"]
 # ///
-"""Isolated real-server capsule walkthrough. Run from repository root after web and server builds."""
+"""Isolated real-server capsule walkthrough. Run from repository root after web and server builds.
+
+Requires a fresh NATIVE_PG_ROOT/ui-pods fixture (see scripts/native_stack.py).
+Run with uv run scripts/ui/pods.py. Never reuse a claimed fixture."""
 
 import json
 import os
 import re
-import sqlite3
-import subprocess
+import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
+import psycopg
 from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_stack import _environment, _postgres, _start
 
 OUT = Path("out/pod-browser")
 OUT.mkdir(parents=True, exist_ok=True)
 ROOT = Path("examples/pods/ledger")
 FILES = {
-    str(p.relative_to(ROOT)): p.read_text() for p in ROOT.rglob("*") if p.is_file()
+    p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in ROOT.rglob("*") if p.is_file()
 }
 SEED = [
     ("점심 식사", 12500),
@@ -36,6 +43,10 @@ def dependencies(browser):
     # No live network in the regression suite. Exercise the shared WebView
     # bootstrap with a synthetic bridge, including offline and MIME failures.
     page = browser.new_page()
+    # Give the sandbox a real parent origin without resolving or fetching any URL.
+    page.route("**/*", lambda route: route.abort())
+    page.route("https://pod.invalid/", lambda route: route.fulfill(body="<body></body>", content_type="text/html"))
+    page.goto("https://pod.invalid/")
     page.add_script_tag(path="app/web/pod_host.js")
     for online, wrong_type in [(False, False), (True, False), (True, True)]:
         page.evaluate(
@@ -73,29 +84,43 @@ def dependencies(browser):
 def test(browser, base, client, token, db, mode, w, h, theme):
     key = mode + "-" + theme
     title = f"모아 · 지출 노트 {len(client.get('/api/capsules/-/library').json()) + 1}"
-    with sqlite3.connect(db) as con:
-        con.execute("INSERT INTO capsule_ids(owner_id,id) VALUES ('00000000-0000-4000-8000-000000000001',?)", (key,))
+    with psycopg.connect(db, connect_timeout=5, client_encoding="UTF8") as con:
+        account = con.execute(
+            "SELECT id FROM public.accounts WHERE is_primary=1 AND email=%s "
+            "AND current_database()='core' AND current_user='core'",
+            ("admin@localhost.invalid",),
+        ).fetchone()
+        if not account:
+            raise RuntimeError("Missing synthetic primary owner in the ui-pods fixture")
+        owner = account[0]
+        con.execute("INSERT INTO public.capsule_ids(owner_id,id) VALUES (%s,%s)", (owner, key))
         con.execute(
-            "INSERT INTO capsule_projects(owner_id,id,title,code,files) VALUES ('00000000-0000-4000-8000-000000000001',?,?,?,?)",
-            (key, title, "", json.dumps(FILES)),
+            "INSERT INTO public.capsule_projects(owner_id,id,title,code,files,revision,epoch) "
+            "VALUES (%s,%s,%s,'',%s,2,gen_random_uuid()::text)",
+            (owner, key, title, json.dumps(FILES)),
         )
         con.execute(
-            "INSERT INTO capsule_history(owner_id,id,revision,title,code,files) VALUES('00000000-0000-4000-8000-000000000001',?,1,?,?,'{}')",
-            (key, "모아 · 이전 버전", "export default async () => '<p>이전 버전</p>'"),
+            "INSERT INTO public.capsule_history(owner_id,id,revision,title,code,files) "
+            "VALUES (%s,%s,1,%s,%s,'{}')",
+            (owner, key, "모아 · 이전 버전", "export default async () => '<p>이전 버전</p>'"),
         )
-        con.execute("UPDATE capsule_projects SET revision=2 WHERE id=?", (key,))
     api = "/api/capsules/" + key
+    setup = client.post(
+        api + "/run", json={"revision": 2, "generation": 0, "fields": {"action": "setup"}}
+    ).raise_for_status().json()
+    assert setup["revision"] == 2 and setup["generation"] == 1
     total = 0
-    for generation, (item, amount) in enumerate(SEED):
-        client.post(
+    for generation, (item, amount) in enumerate(SEED, start=1):
+        result = client.post(
             api + "/run",
             json={
                 "revision": 2,
                 "generation": generation,
                 "fields": {"action": "add", "item": item, "amount": str(amount)},
             },
-        ).raise_for_status()
+        ).raise_for_status().json()
         total += amount
+        assert result["generation"] == generation + 1 and f"{total}원" in result["html"]
     page = browser.new_page(
         viewport={"width": w, "height": h},
         locale="ko-KR",
@@ -111,13 +136,23 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         page.screenshot(path=OUT / f"{key}-{name}.png")
 
     def visit():
-        page.goto(base + "/settings/capsules/" + key)
+        page.goto(base + "/capsules/" + key + "/manage")
         page.locator("flt-semantics-placeholder").evaluate("el=>el.click()")
 
     def btn(label):
         return page.locator("flt-semantics-host").get_by_role(
             "button", name=label, exact=True
         )
+
+    def summary():
+        library = client.get("/api/capsules/-/library").raise_for_status().json()
+        return next(row for row in library if row["id"] == key)
+
+    def check_access():
+        access = client.get(api + "/access").raise_for_status().json()
+        assert access["source_revision"] == summary()["revision"]
+        for scope in ("tools", "network", "credentials", "environments", "profiles"):
+            assert access[scope] == {}
 
     try:
         page.goto(base + "/")
@@ -132,19 +167,21 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         expect(switch).to_have_count(0)
         assert not page.locator("iframe").count()
         shot("01-default")
-        net = page.get_by_role("switch", name=re.compile("인터넷"))
-        net.click()
-        allow = btn("위험을 이해하고 허용")
-        allow.wait_for()
-        shot("internet-warning")
-        btn("취소").click()
-        expect(allow).to_have_count(0)
+        # Run now covers public GET; personal resources require explicit declarations.
+        retired = page.get_by_role("switch", name=re.compile("인터넷|개인 데이터 액세스"))
+        expect(retired).to_have_count(0)
+        original = summary()
+        assert original["run_allowed"] and original["internet"] and not original["browser"]
+        assert not original["personal_data"] and original["generation"] == len(SEED) + 1
+        check_access()
         launch.click()
         confirm = btn("허용하고 열기")
         confirm.wait_for()
+        expect(page.get_by_text(re.compile("JavaScript.*인터넷"))).to_be_visible()
         shot("02-warning")
         btn("취소").click()
         expect(confirm).to_have_count(0)
+        assert summary() == original
         assert not page.locator("iframe").count()
         launch.click()
         confirm.click()
@@ -155,7 +192,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             """()=>{try{parent.document.title;return false}catch{}try{localStorage.length;return false}catch{}return self.origin==='null' && document.documentElement.scrollWidth<=innerWidth}"""
         )
         assert frame.evaluate(
-            """async()=>{try{await fetch('https://cdn.example.org/test.js');return false}catch{return true}}"""
+            """async()=>{try{await fetch('https://cdn.example.org/test.js',{method:'POST'});return false}catch{return true}}"""
         )
         shot("04-home")
         pod.locator("#filters").get_by_text("교통", exact=True).click()
@@ -191,18 +228,19 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             # Another client revokes while the viewer is open. The next request must fail closed.
             launch.click()
             expect(pod.locator("#total")).to_have_text(f"{total:,}원")
-            summary = next(v for v in client.get("/api/capsules/-/library").json() if v["id"] == key)
+            approved = summary()
             client.put(
                 api + "/permissions",
                 json={
-                    "revision": summary["revision"],
-                    "browser": True,
+                    "revision": approved["revision"],
+                    "browser": False,
                     "internet": False,
                     "personal_data": False,
                 },
             ).raise_for_status()
             page.frames[-1].evaluate("void fetch('/api/expenses')")
             expect(page.locator("iframe")).to_have_count(0)
+            assert not summary()["browser"]
             shot("11-revoked")
         page.goto(base + "/capsules")
         page.locator("flt-semantics-placeholder").evaluate("el=>el.click()")
@@ -213,11 +251,14 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         expect(page.locator("iframe")).to_have_count(0)
         # A fresh click is the only launch signal. Management never mounts a frame.
         options.click()
-        btn("권한").click()
-        expect(page.get_by_role("switch")).to_have_count(2)
+        btn("도구 및 네트워크").click()
+        expect(page.get_by_text("요청한 권한이 없습니다.")).to_be_visible()
+        expect(page.get_by_role("switch")).to_have_count(0)
         expect(page.locator("iframe")).to_have_count(0)
         btn("뒤로").last.click()
         btn(name).click()
+        if mode == "desktop":
+            confirm.click()
         expect(pod.locator("#total")).to_have_text(f"{total:,}원")
         shot("direct-launch")
         btn("뒤로").last.click()
@@ -227,6 +268,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         shot("menu")
         btn("버전 기록").click()
         btn("소스 파일 server.js").wait_for()
+        btn("소스 검토").wait_for()
         shot("source")
         page.get_by_role("button", name=re.compile("버전 #")).click()
         page.get_by_text(re.compile("#1 · 모아")).last.click()
@@ -279,8 +321,8 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             row["id"] != key
             and row["title"] == name
             and row["generation"] == 0
-            and row["browser"]
-            and not row["internet"]
+            and not row["browser"]
+            and row["run_allowed"] and row["internet"]
             and row["personal_data"] is False
             and row["has_view"] is True
             and row["tools"] == []
@@ -288,33 +330,18 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             for row in copies
         )
         assert not page.locator("iframe").count()
-        # Keep permission revisions independent of the walkthrough above.
         visit()
-        personal = page.get_by_role("switch", name=re.compile("^개인 데이터 액세스"))
-        expect(personal).not_to_be_checked()
+        expect(retired).to_have_count(0)
         expect(switch).to_have_count(0)
-        net.click()
-        allow.click()
-        expect(net).to_be_checked()
-        personal.click()
-        allow.wait_for()
-        shot("personal-data-warning")
-        btn("취소").click()
-        expect(allow).to_have_count(0)
-        expect(personal).not_to_be_checked()
-        personal.click()
-        allow.click()
-        expect(personal).to_be_checked()
-        expect(switch).to_have_count(0)
-        expect(net).to_be_checked()
+        btn("연결된 계정").click()
+        expect(page.get_by_text("이 캡슐은 계정을 요청하지 않습니다.")).to_be_visible()
+        shot("accounts-empty")
+        btn("뒤로").last.click()
+        check_access()
+        approved = summary()
+        assert not approved["personal_data"] and approved["browser"] and approved["internet"]
+        assert approved["generation"] == len(SEED) + 2
         expect(launch).to_be_enabled()
-        summary = next(v for v in client.get("/api/capsules/-/library").json() if v["id"] == key)
-        assert (
-            summary["personal_data"] is True
-            and summary["browser"]
-            and summary["internet"]
-        )
-        shot("personal-data-approved")
         launch.click()
         expect(pod.locator("#total")).to_have_text(f"{total:,}원")
         frame = next(f for f in page.frames if f.url == "about:srcdoc")
@@ -325,10 +352,9 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         )
         page.get_by_role("button", name=re.compile("뒤로|돌아")).first.click()
         expect(page.locator("iframe")).to_have_count(0)
-        personal.click()
-        expect(personal).not_to_be_checked()
+        expect(retired).to_have_count(0)
         expect(switch).to_have_count(0)
-        expect(net).to_be_checked()
+        assert summary() == approved
         print(key, "PASS", total)
     except Exception:
         print(page.locator("body").aria_snapshot()[-850:])
@@ -340,72 +366,59 @@ def test(browser, base, client, token, db, mode, w, h, theme):
 
 
 def run():
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {
-            "PATH": os.environ["PATH"],
-            "CORE_LISTEN": "127.0.0.1:0",
-            "CORE_DATA_DIR": tmp,
-            "CORE_WEB_DIR": "app/build/web",
-            "CORE_SETUP_CODE": "TEST-ONLY",
-            "RUST_LOG": "unum_server=info",
-        }
-        proc = subprocess.Popen(
-            ["target/debug/unum-server"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+    server = Path("target/debug/unum-server.exe" if os.name == "nt" else "target/debug/unum-server").resolve()
+    web = Path("app/build/web").resolve()
+    if not server.is_file() or not (web / "index.html").is_file():
+        raise RuntimeError("Build the native server and web client first")
+    # libpq's PGHOSTADDR or PGSERVICE must not redirect the fixture connection.
+    if any(name.upper().startswith("PG") for name in os.environ):
+        raise RuntimeError("Run ui-pods without inherited PG* connection settings")
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+        work = Path(tmp)
+        env, _ = _environment(os.environ, work)
+        env.update(_postgres(os.environ, "ui-pods"))
+        env.update(CORE_SETUP_CODE="TEST-ONLY", BROWSER_BACKEND="disabled", RUST_LOG="unum_server=info")
+        port = _start(
+            cleanup, work, env, "unum-server",
+            [str(server), "--listen", "127.0.0.1:0", "--data-dir", str(work / "data"), "--web-dir", str(web)],
+            server=True,
         )
-        try:
-            for line in proc.stdout:
-                m = re.search("127[.]0[.]0[.]1:[0-9]+", line)
-                if m and "listening" in line:
-                    break
-            else:
-                raise RuntimeError("No server")
-            base = "http://" + m[0]
-            with (
-                httpx.Client(base_url=base, trust_env=False) as client,
-                sync_playwright() as pw,
-            ):
-                token = (
-                    client.post(
-                        "/api/setup",
-                        json={
-                            "email":"admin@localhost.invalid", "setup_code": "TEST-ONLY",
-                            "password": "00000000",
-                            "device_name": "pod-test",
-                            "provider": {
-                                "name": "Test",
-                                "preset": "custom",
-                                "base_url": "https://invalid.example/v1",
-                                "model": "test",
-                            },
-                        },
-                    )
-                    .raise_for_status()
-                    .json()["token"]
+        base = f"http://127.0.0.1:{port}"
+        with (
+            httpx.Client(base_url=base, trust_env=False) as client,
+            sync_playwright() as pw,
+        ):
+            token = (
+                client.post(
+                    "/api/setup",
+                    json={
+                        "email": "admin@localhost.invalid",
+                        "setup_code": "TEST-ONLY",
+                        "password": "00000000",
+                        "device_name": "pod-test",
+                        "permission_mode": "smart",
+                    },
                 )
-                client.headers["Authorization"] = "Bearer " + token
-                browser = pw.chromium.launch()
-                dependencies(browser)
-                for mode, w, h in [("desktop", 1340, 920), ("mobile", 390, 844)]:
-                    for theme in ["light", "dark"]:
-                        test(
-                            browser,
-                            base,
-                            client,
-                            token,
-                            Path(tmp) / "core.db",
-                            mode,
-                            w,
-                            h,
-                            theme,
-                        )
-                browser.close()
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
+                .raise_for_status()
+                .json()["token"]
+            )
+            client.headers["Authorization"] = "Bearer " + token
+            browser = pw.chromium.launch()
+            dependencies(browser)
+            for mode, w, h in [("desktop", 1340, 920), ("mobile", 390, 844)]:
+                for theme in ["light", "dark"]:
+                    test(
+                        browser,
+                        base,
+                        client,
+                        token,
+                        env["DATABASE_URL"],
+                        mode,
+                        w,
+                        h,
+                        theme,
+                    )
+            browser.close()
 
 
 if __name__ == "__main__":

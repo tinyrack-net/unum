@@ -75,8 +75,8 @@ impl Attachments {
         ensure!((1..=MAX_LIMIT).contains(&limit), "limit must be 1 to {MAX_LIMIT}");
         let offset = filters.offset.unwrap_or_default();
         let days = self.days().await?;
-        // Filter titles and names in Rust for consistent Unicode matching across
-        // SQLite and Postgres. Stream only metadata and stop at the first overflow.
+        // Filter titles and names in Rust for consistent Unicode matching.
+        // Stream only metadata and stop at the first overflow.
         let mut rows = sqlx::query(
             "SELECT a.*, t.conversation_id AS transfer_chat, t.origin AS direction,
             t.sent_at, c.title AS chat_title,
@@ -141,7 +141,7 @@ mod tests {
 
     async fn setup() -> Result<Attachments> {
         Ok(Attachments::new(
-            Db::connect("sqlite::memory:").await?,
+            Db::connect(&unum_test_db::fresh().await?).await?,
             Arc::new(object_store::memory::InMemory::new()),
         ))
     }

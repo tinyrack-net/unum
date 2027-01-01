@@ -187,7 +187,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_admission_is_exactly_once_and_creates_no_user_or_queue_event() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -223,7 +223,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_and_steered_input_precede_inbox_and_restart_never_replays() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -249,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_outlives_foreground_and_restart_interrupts_even_off_page() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -308,7 +308,7 @@ mod tests {
 
     #[tokio::test]
     async fn paused_queue_allows_report_without_promoting_user_or_cancelling_worker() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("a", None).await?;
         start(&c).await?;
         let (id, _, cancel) = register(&c, &Coordinator::default())?;
@@ -330,7 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn suspension_stops_live_and_detached_work_and_blocks_cold_admission() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let coordinator = Coordinator::default();
         let a = chats.create("a", None).await?;
         let b = chats.create("b", None).await?;
@@ -351,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_and_individual_cancel_do_not_wake_or_cross_conversations() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let coordinator = Coordinator::default();
         let a = chats.create("a", None).await?;
         let b = chats.create("b", None).await?;
@@ -386,7 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_or_failed_delivery_keeps_order_and_cost_until_commit() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -414,7 +414,12 @@ mod tests {
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?;
         let (_, before, _) = manager.prepare(&c, None, false).await?;
-        sqlx::query("CREATE TRIGGER reject BEFORE INSERT ON conversation_entries WHEN NEW.stream='history' BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject BEFORE INSERT ON conversation_entries
+             FOR EACH ROW WHEN (NEW.stream = 'history') EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.apply_reports().await.is_err());
         assert_eq!(c.usage().unwrap().history, before.history);
         assert_eq!(c.active_history().2.len(), 2);
@@ -429,7 +434,7 @@ mod tests {
         for (row, id) in saved.iter().zip(&ids) {
             assert_eq!(row["id"], id.to_string());
         }
-        sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject ON conversation_entries").execute(&db.pool).await?;
         assert!(c.apply_reports().await?);
         assert_eq!(c.with(|s| s.stored.reports.len()), 2);
         assert!(
@@ -452,7 +457,7 @@ mod tests {
 
     #[tokio::test]
     async fn admission_errors_hold_wakes_and_archive_preserves_uncheckpointed_reports() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         for missing_model in [true, false] {
             let c = chats.create("parent", None).await?;
@@ -464,9 +469,14 @@ mod tests {
             if missing_model {
                 assert!(c.next_turn::<()>(async { bail!("missing model") }).await.is_err());
             } else {
-                sqlx::query("CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+                sqlx::query(
+                    "CREATE TRIGGER reject BEFORE UPDATE ON conversations
+                     FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+                )
+                .execute(&db.pool)
+                .await?;
                 assert!(c.next_turn(model()).await.is_err());
-                sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+                sqlx::query("DROP TRIGGER reject ON conversations").execute(&db.pool).await?;
             }
             assert!(matches!(events.try_recv()?, CoreToClient::Error { .. }));
             assert_eq!(c.next_turn(model()).await?, None);
@@ -484,7 +494,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn competing_wakes_deliver_once_and_never_steal_a_queue_session() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         for i in 0..32 {
             let c = chats.create("parent", None).await?;
             start(&c).await?;
@@ -533,7 +543,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn stop_racing_completion_and_turn_done_prevents_auto_restart() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         for i in 0..32 {
             let c = chats.create("parent", None).await?;
             start(&c).await?;
@@ -572,7 +582,7 @@ mod tests {
 
     #[tokio::test]
     async fn queue_pause_failure_cannot_strand_or_restart_the_turn() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -580,7 +590,8 @@ mod tests {
         c.queue_add(Uuid::new_v4(), "pending".into(), vec![], vec![], SendMode::FollowUp, Uuid::nil())
             .await?;
         sqlx::query(
-            "CREATE TRIGGER reject BEFORE UPDATE ON conversation_queues BEGIN SELECT RAISE(FAIL,'test'); END",
+            "CREATE TRIGGER reject BEFORE UPDATE ON conversation_queues
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
@@ -595,7 +606,7 @@ mod tests {
     }
     #[tokio::test]
     async fn disconnected_approvals_survive_stop_but_an_unsaved_decision_never_authorizes() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let tmp = tempfile::tempdir()?;
         let (vault, _) = Vault::open(tmp.path().to_owned(), None, None).await?;
@@ -613,6 +624,8 @@ mod tests {
                     action: None,
                     remember_chat: false,
                     remember_service: false,
+                    subject: None,
+                    remember_tool: false,
                 };
                 tokio::select! {
                     answer = worker.ask_for(approval, true) => answer,
@@ -631,7 +644,12 @@ mod tests {
             assert!(!opened.running);
             assert!(opened.items.iter().any(|item| matches!(item, TranscriptItem::Request { id, state: RequestState::Pending, .. } if *id == request)));
             if fail {
-                sqlx::query("CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+                sqlx::query(
+                    "CREATE TRIGGER reject BEFORE UPDATE ON conversations
+                     FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+                )
+                .execute(&db.pool)
+                .await?;
             }
             let result = c.respond(&vault, request, RequestResponse::Approve).await;
             let answer = tokio::time::timeout(std::time::Duration::from_secs(3), ask).await??;
@@ -642,7 +660,7 @@ mod tests {
             if fail {
                 assert!(result.is_err() && answer.is_none());
                 assert!(matches!(state, RequestState::Cancelled));
-                sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+                sqlx::query("DROP TRIGGER reject ON conversations").execute(&db.pool).await?;
             } else {
                 result?;
                 assert!(matches!(answer, Some(Answer::Approved)));
@@ -661,7 +679,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_invocation_save_closes_each_call_and_blocks_unsafe_resume() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
@@ -674,9 +692,14 @@ mod tests {
             })
             .collect();
         let reply = serde_json::from_value(serde_json::json!({"role":"assistant","tool_calls":calls}))?;
-        sqlx::query("CREATE TRIGGER reject BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject BEFORE INSERT ON conversation_entries
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.commit_reply(&reply).await.is_err());
-        sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject ON conversation_entries").execute(&db.pool).await?;
         c.error("failed invocation save".into()).await;
         c.finish(Some(TurnOutcome::Failed)).await?;
         let restored = Conversations::load(db).await?.get(c.id).await?.unwrap();
@@ -692,21 +715,22 @@ mod tests {
 
     #[tokio::test]
     async fn failed_finish_closes_live_reply_without_publishing_a_false_success() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("parent", None).await?;
         start(&c).await?;
         let id = register(&c, &Coordinator::default())?.0;
         let mut events = c.open().events;
         sqlx::query(
-            "CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL,'test'); END",
+            "CREATE TRIGGER reject BEFORE UPDATE ON conversations
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
         assert!(c.finish(Some(TurnOutcome::Completed)).await.is_err());
         assert!(matches!(events.try_recv()?, CoreToClient::Error { .. }));
         assert!(matches!(events.try_recv()?, CoreToClient::TurnDone { result_seq: 0, stopped: true }));
-        sqlx::query("DROP TRIGGER reject").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject ON conversations").execute(&db.pool).await?;
         c.update_run(id, false, |run| {
             run.status = Status::Failed;
             run.result = Some("mock failure".into());

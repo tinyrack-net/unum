@@ -30,8 +30,8 @@ Read `README.md` for the architecture. Keep these invariants:
   calls. This is crash isolation,
   not a separate OS security boundary. Environment operations go through env-hub.
 * No service mounts a container runtime socket or manages containers.
-* Server persistence must work without PVCs: structured state in SQLite or
-  PostgreSQL, objects in local storage or S3, deployment keys supplied by
+* Server persistence uses PostgreSQL only. Support both Docker Compose and
+  Kubernetes, with objects on a volume/PVC or S3 and deployment keys supplied by
   secrets. In external mode, no required writes to the container filesystem.
   Users operate all environments. Never provision, restart, back up, reset
   or destroy user environments. Unlink only revokes pairing. No multi-replica support. Test
@@ -40,8 +40,8 @@ Read `README.md` for the architecture. Keep these invariants:
 * A new account has no execution environments. Only explicit pairing grants
   access; never infer a default host from an environment name.
 * The Flutter app is one codebase for web, mobile and desktop. The web build
-  is served by core. Desktop releases offer local hosting or a remote URL;
-  mobile apps ask for a remote URL. Hosting does not enable envd or sharing.
+  is served by core. Desktop and mobile releases connect to a server URL.
+  Desktop envd and device permissions remain opt-in.
 * Never return the LLM API key or session tokens other than at creation.
 * Wire types live only in `crates/proto`. When they change, update the Dart
   mirrors in `app/lib/src/core_client.dart`.
@@ -59,9 +59,8 @@ Read `README.md` for the architecture. Keep these invariants:
   vault (sign-ins, tokens, saved browser state) are never readable by the
   agent, core or any environment; only the vault and, for typing a sign-in
   into a page of its own origin, browser-hub handle their values.
-* browser-hub alone drives a dedicated browser over private CDP or an
-  explicitly enabled, bundled desktop CEF host over private pipes. Never
-  fall back between backends. Each session owns a disposable context. Sign-in state is sealed in the vault.
+* browser-hub alone drives a dedicated browser over private CDP.
+  Do not bundle the server or Chrome with desktop clients. Each session owns a disposable context. Sign-in state is sealed in the vault.
 
 ## Agent prompts
 
@@ -96,7 +95,8 @@ protecting outputs in the same tree.
   switch hosts silently or treat unavailable suites as passed.
 * Before reporting, explicitly run checks needed for shared code, security,
   contracts, persistence and affected platforms, or report gaps as unverified.
-  CI does not cover every suite. For schema changes, test SQLite and run
+  Run database-backed Rust suites inside `tools/pg-capsule-fixture/workspace.py --root <pg18-usr> -- cargo test --locked --workspace` on Linux. Never supply a deployment database as a test fixture.
+  CI does not cover every suite. For schema changes, test PostgreSQL upgrades and run
   `scripts/test --profile external` for Postgres restore and S3. Run relevant native
   suites (`android`, `desktop-*`) last, once. Reserve `scripts/test --full --with-docker`
   for broad risk or explicit requests.

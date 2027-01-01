@@ -3,12 +3,9 @@
 # dependencies = ["httpx>=0.27"]
 # ///
 """Test the sealed vault directly; check authentication against the real server."""
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import secrets
 import sys
-import threading
 
 import httpx
 from module_check import client
@@ -23,34 +20,12 @@ def check(cond, msg):
     fails += not cond
 
 
-@contextmanager
-def endpoint(redirect=None):
-    # The test connection uses a local HTTP endpoint. Check the header
-    # at the receiver without reflecting it in the response or logs.
-    received = []
+def check_proxy(c):
+    origin, other = c.post('/receivers', json={'token': SECRET}).raise_for_status().json()
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            received.append((self.path, self.headers.get_all('Authorization') == [f'Bearer {SECRET}']))
-            if self.path == '/redirect' and redirect:
-                self.send_response_only(302)
-                self.send_header('Location', redirect)
-            else:
-                self.send_response_only(200)
-            self.send_header('Content-Length', '0')
-            self.end_headers()
+    def receipts():
+        return c.get('/receivers').raise_for_status().json()
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,))
-        thread.start()
-        try:
-            yield f'http://127.0.0.1:{server.server_port}', received
-        finally:
-            server.shutdown()
-            thread.join()
-
-
-def check_proxy(c, origin, other, received, blocked):
     created = c.post('/connections', json={'endpoint': origin, 'entry': {
         'kind': 'api_token', 'name': 'Fixture', 'origins': [origin], 'fields': {'token': SECRET},
     }})
@@ -64,19 +39,19 @@ def check_proxy(c, origin, other, received, blocked):
         })
 
     r = proxy(origin + '/headers')
-    check(r.status_code == 200 and r.json()['status'] == 200 and received == [('/headers', True)],
+    check(r.status_code == 200 and r.json()['status'] == 200 and receipts() == [[['/headers', True]], []],
           'proxy injects the secret into the request')
 
     r = proxy(other + '/forbidden')
-    check(r.status_code == 403 and SECRET not in r.text and not blocked, 'proxy refuses another origin')
+    check(r.status_code == 403 and SECRET not in r.text and not receipts()[1], 'proxy refuses another origin')
 
     r = proxy(origin + '/redirect')
-    check(r.status_code == 200 and r.json()['status'] == 302 and not blocked,
+    check(r.status_code == 200 and r.json()['status'] == 302 and not receipts()[1],
           'proxy does not follow redirects with the secret')
 
     r = proxy(origin + '/unknown', {'X-Leak': '{password}'})
     check(r.status_code == 400 and SECRET not in r.text, 'unknown placeholders are rejected')
-    check(received == [('/headers', True), ('/redirect', True)] and not blocked,
+    check(receipts() == [[['/headers', True], ['/redirect', True]], []],
           'only authorized requests reached the fixtures')
 
     info = c.get(f'/secrets/{sid}')
@@ -90,6 +65,6 @@ if __name__ == '__main__':
         check(c.get(url).status_code == 401, 'no token: 401')
         check(c.get(url, headers={'authorization': 'Bearer wrong'}).status_code == 401, 'wrong token: 401')
 
-    with endpoint() as (other, blocked), endpoint(other + '/sink') as (origin, received), client() as c:
-        check_proxy(c, origin, other, received, blocked)
+    with client() as c:
+        check_proxy(c)
     sys.exit(fails)

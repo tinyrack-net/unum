@@ -312,7 +312,7 @@ async fn exercise(url: &str) -> Result<()> {
 #[tokio::test]
 async fn accounts_migrate_together_or_not_at_all() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    exercise(&unum_proto::sqlite::url(&dir.path().join("core.db"))).await
+    exercise(&unum_test_db::for_path(&dir.path().join("core.db")).await?).await
 }
 
 #[tokio::test]

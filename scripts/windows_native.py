@@ -33,7 +33,7 @@ def inputs(env):
 
 
 def run(argv, cwd, env, timeout, stdout=None):
-    # A timed-out SDK shim or GUI process can leave cargo, envd or the server
+    # A timed-out SDK shim or GUI process can leave cargo or envd
     # behind. Stop only this invocation's tree, before releasing the locks.
     if timeout <= 0:
         raise RuntimeError('desktop-windows: exceeded 1200 s overall timeout')
@@ -65,9 +65,7 @@ def build(app, env, deadline):
             raise RuntimeError('Failed: ' + ' '.join(args))
 
     step(ROOT, 'cargo', 'build', '--release', '-p', 'envd')
-    step(ROOT, 'cargo', 'build', '-p', 'unum-core')
-    build_env.update(UNUM_SERVER=str((target / 'debug/unum-server.exe').resolve(strict=True)),
-                     UNUM_ENVD=str((target / 'release/envd.exe').resolve(strict=True)))
+    build_env['UNUM_ENVD'] = str((target / 'release/envd.exe').resolve(strict=True))
     step(app, 'flutter', 'pub', 'get')
     step(app, 'flutter', 'build', 'windows', '--debug', '-t', 'integration_test/desktop_test.dart')
 
@@ -81,13 +79,13 @@ def desktop(env):
     deadline = time.monotonic() + 1200
     build(app, env, deadline)
     bundle = app / 'build/windows' / arch / 'runner/Debug'
-    for name in ('unum.exe', 'unum-server.exe', 'envd.exe'):
+    for name in ('unum.exe', 'envd.exe'):
         path = bundle / name
         if not path.is_file() or path.resolve() != path:
             raise RuntimeError(f'Missing or redirected Windows bundle executable: {name}')
 
     # Do not pass build credentials, provider settings or database URLs to the
-    # test app and its local server/shell. Keep the host tools available.
+    # test app and its local shell. Keep the host tools available.
     system = {'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATH', 'PATHEXT',
               'USERNAME', 'COMPUTERNAME', 'PROGRAMDATA', 'PROGRAMFILES',
               'PROGRAMFILES(X86)', 'PROGRAMW6432', 'PSMODULEPATH', 'PROCESSOR_ARCHITECTURE'}

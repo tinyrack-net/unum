@@ -96,10 +96,11 @@ COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p unum-core --example module_check
 
-FROM runtime-base AS test-module
+FROM postgres:18.7 AS test-module
 COPY --from=test-module-builder /src/target/debug/examples/module_check /usr/local/bin/module_check
-USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/module_check", "/tmp/vault"]
+COPY --chmod=755 deploy/test-module.sh /usr/local/bin/test-module
+USER postgres
+ENTRYPOINT ["/usr/local/bin/test-module"]
 
 FROM runtime-base AS server
 COPY --from=builder /out/unum-server /usr/local/bin/

@@ -21,7 +21,7 @@ import sys
 
 import httpx
 from PIL import Image
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page, async_playwright, expect
 from setup_fixture import setup
 
 BASE = sys.argv[1].rstrip("/")
@@ -48,7 +48,7 @@ def check_field_rails(scheme: str):
         return abs(im.getpixel((x, y))[1] - background) > 65
 
     def bounds(left, right, y):
-        # Restrict sampling to the central 24px content band of a 48px
+        # Restrict sampling to the central 24px content band of a 40px
         # control. The contrasting curved input border enters the old 38px
         # band (at x=20 and x=369), well outside the 20px glyph box.
         xs = [x for x in range(left, right) if any(ink(x, j) for j in range(y - 12, y + 12))]
@@ -61,8 +61,8 @@ def check_field_rails(scheme: str):
     def width(pair):
         return pair[1] - pair[0] + 1
 
-    select, search = [(bounds(20, 60, y), bounds(60, 175, y), bounds(330, 370, y))
-                      for y in (100, 156)]
+    select, search = [(bounds(20, 50, y), bounds(50, 175, y), bounds(330, 370, y))
+                      for y in (88, 136)]
     for side in (0, 2):
         check(abs(center(select[side]) - center(search[side])) <= 1,
               f"{scheme} field icon rail {side}: {select[side]}, {search[side]}")
@@ -228,7 +228,7 @@ async def main():
         await new_chat.first.wait_for(timeout=5000)  # Sidebar remounts after the mobile capture.
         check(await new_chat.count() == 1, 'one new chat action even with an expanded project')
         await new_chat.click()
-        await page.wait_for_url(BASE + '/', timeout=3000)
+        await page.wait_for_url(BASE + '/new', timeout=3000)
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
         # The folder is shown in the new-chat picker, not in a saved chat.
         await sem(page).get_by_role('button', name='site Dev box · /workspace/site', exact=True).click(timeout=3000)
@@ -238,14 +238,15 @@ async def main():
         await page.keyboard.type('Global chat @say hello from global')
         await sem(page).get_by_role('button', name='site', exact=True).last.click(timeout=3000)
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
-        await page.wait_for_url(BASE + '/', timeout=3000)
+        await page.wait_for_url(BASE + '/new', timeout=3000)
         await sem(page).get_by_role('button', name='Send', exact=True).click(timeout=3000)
         check(await wait(page, r"hello from global", 20), "switching to general preserves and sends the draft")
         await page.wait_for_timeout(500)
         projects = c.get(f"{BASE}/api/projects", headers=h).json()
         convs = c.get(f"{BASE}/api/conversations", headers=h).json()
         check(sum(1 for x in convs if x.get("project") == projects[0]["id"]) == 1
-              and sum(1 for x in convs if not x.get("project")) == 2,
+              and sum(1 for x in convs if x.get("is_main") and not x.get("project")) == 1
+              and sum(1 for x in convs if not x.get("project") and not x.get("is_main")) == 2,
               "one project chat and the global chats are kept apart")
         await shots(page, "05-sidebar-both")
         await sem(page).get_by_role('button', name='site Dev box', exact=True).first.hover()
@@ -253,7 +254,7 @@ async def main():
         check(await wait(page, r'This chat uses the site folder', 3), 'desktop plus preselects the project from a global chat')
         await sem(page).get_by_role('button', name='site', exact=True).last.click(timeout=3000)
         await sem(page).get_by_role('button', name='General chat', exact=True).last.click(timeout=3000)
-        await page.wait_for_url(BASE + '/', timeout=3000)
+        await page.wait_for_url(BASE + '/new', timeout=3000)
 
         # Phone: the drawer shows projects and chats.
         await page.set_viewport_size({"width": 390, "height": 844})
@@ -292,9 +293,12 @@ async def main():
         await page.goto(BASE + "/settings/environments")
         await page.wait_for_selector("flt-semantics-placeholder", state="attached", timeout=10000)
         await page.evaluate("document.querySelector('flt-semantics-placeholder')?.click()")
-        await sem(page).get_by_role("button", name="Actions for Dev box").click(timeout=5000)
-        await sem(page).get_by_text("Edit", exact=True).click(timeout=3000)
-        check(await wait(page, r"Edit environment", 3), "environment editor opens")
+        await sem(page).get_by_role("button", name=re.compile(r"\bDev box\b")).click(timeout=5000)
+        await page.wait_for_url(BASE + "/settings/environments/env-" + env, timeout=3000)
+        fields = sem(page).get_by_role("textbox")
+        await fields.nth(1).wait_for(timeout=5000)
+        check(await fields.count() == 2 and await fields.first.is_editable() and await fields.last.is_editable(),
+              "environment editor opens with editable name and description")
         await shots(page, "07-edit-environment")
         for i, value in enumerate(["Build server", "Use for CI runs"]):
             await sem(page).get_by_role("textbox").nth(i).click(timeout=3000)
@@ -302,7 +306,14 @@ async def main():
             await page.keyboard.press("ControlOrMeta+a")
             await page.keyboard.type(value)
         await sem(page).get_by_role("button", name="Save", exact=True).click(timeout=3000)
-        check(await wait(page, r"Use for CI runs", 3), "the environment card shows the purpose")
+        await page.wait_for_url(BASE + "/settings/environments", timeout=5000)
+        await sem(page).get_by_role("button", name=re.compile(r"\bBuild server\b")).click(timeout=5000)
+        await page.wait_for_url(BASE + "/settings/environments/env-" + env, timeout=3000)
+        # Flutter populates native input values when a field gains focus.
+        for label, value in [("Display name", "Build server"), ("Description", "Use for CI runs")]:
+            field = sem(page).get_by_role("textbox", name=re.compile(r"^" + label + r"\b"))
+            await field.click(timeout=3000)
+            await expect(field).to_have_value(value)
         saved = c.get(f"{BASE}/api/envs", headers=h).json()[0]
         check(saved["display_name"] == "Build server" and saved["description"] == "Use for CI runs"
               and saved["name"] == env, "editing preserves the environment ID")
@@ -354,7 +365,8 @@ async def main():
             await route.continue_(url=url._replace(query=urlencode(query, doseq=True)).geturl())
 
         convs = c.get(f'{BASE}/api/conversations', headers=h).raise_for_status().json()
-        global_rows = [x for x in convs if not x.get('project')]
+        assert sum(bool(x.get('is_main')) for x in convs) == 1
+        global_rows = [x for x in convs if not x.get('project') and not x.get('is_main')]
         assert len(global_rows) == 3
         await page.route('**/api/conversations/page?*', small_page)
         for width, height, theme in [(1280, 860, 'light'), (390, 844, 'dark')]:

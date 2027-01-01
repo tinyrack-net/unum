@@ -236,7 +236,6 @@ void main() {
       'system_prompts_page': 'Danger Danger Danger',
       'permission_editor': 'Select Select',
       'chat_settings_page': 'Select',
-      'local_server_settings': 'Select',
       'archive_page': 'Danger Menu',
       'asset_documents': 'Dialog Danger Panel',
       'browser_page': 'Viewer Danger Danger Danger',

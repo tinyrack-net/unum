@@ -109,7 +109,7 @@ mod tests {
 
     #[tokio::test]
     async fn archive_cursor_search_and_counts_cover_all_pages() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let project = Uuid::new_v4();
         seed_project(&db, project).await?;

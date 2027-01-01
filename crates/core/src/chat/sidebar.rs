@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_file_event_carries_its_conversation() -> Result<()> {
-        let sidebar = Sidebar::new(Db::connect("sqlite::memory:").await?);
+        let sidebar = Sidebar::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let (_, mut rx) = sidebar.subscribe(false).await?;
         let id = Uuid::new_v4();
         sidebar.files_changed(id);
@@ -260,7 +260,7 @@ mod tests {
 
     #[tokio::test]
     async fn collection_writes_reach_existing_and_reconnecting_clients() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let store = crate::store::Store::new(db.clone());
         let chats = Conversations::load(db).await?;
         let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
@@ -309,7 +309,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_requests_results_read_and_removal() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let (snapshot, mut rx) = chats.sidebar.subscribe(false).await?;
         let ActivityEvent::Snapshot { ref resources, .. } = snapshot else { panic!() };
@@ -399,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn interrupted_once_even_after_another_restart() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;
@@ -420,7 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn resource_versions_follow_only_committed_list_changes() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let projects = crate::projects::Projects::new(db.clone(), chats.sidebar.clone());
         let id = Uuid::new_v4();
@@ -478,7 +478,7 @@ mod tests {
 
     #[tokio::test]
     async fn sparse_versions_survive_lazy_reload_and_archive_deletion() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let id = chats.create("idle", None).await?.id;
         assert!(chats.current(id).is_none());
         let (snapshot, rx) = chats.sidebar.subscribe(true).await?;
@@ -499,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn lag_resubscription_includes_latest_versions() -> Result<()> {
-        let sidebar = Sidebar::new(Db::connect("sqlite::memory:").await?);
+        let sidebar = Sidebar::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let (_, mut rx) = sidebar.subscribe(false).await?;
         sidebar.collection_changed("notes");
         for _ in 0..513 {
@@ -520,7 +520,7 @@ mod tests {
 
     #[tokio::test]
     async fn uncommitted_finish_is_not_visible() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;
@@ -528,7 +528,8 @@ mod tests {
         let committed = chats.list().await?;
         c.with(|st| st.stored.summary.title = "uncommitted".into());
         sqlx::query(
-            "CREATE TRIGGER reject BEFORE UPDATE ON conversations BEGIN SELECT RAISE(FAIL, 'test'); END",
+            "CREATE TRIGGER reject BEFORE UPDATE ON conversations
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
@@ -543,7 +544,7 @@ mod tests {
     }
     #[tokio::test]
     async fn reconnect_snapshots_only_active_or_unread_without_replaying_alerts() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let project = Uuid::new_v4();
         seed_project(&chats.db, project).await?;
         let c = chats.create("test", Some(project)).await?;
@@ -551,7 +552,7 @@ mod tests {
         assert!(matches!(empty, ActivityEvent::Snapshot{activities,..} if activities.is_empty()));
         start(&c).await?;
         // Older persisted activity JSON lacks the project key.
-        sqlx::query("UPDATE conversations SET activity=json_remove(activity, '$.project') WHERE id=$1")
+        sqlx::query("UPDATE conversations SET activity=(activity::jsonb - 'project')::text WHERE id=$1")
             .bind(c.id.to_string())
             .execute(&chats.sidebar.db.pool)
             .await?;
@@ -576,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn several_questions_are_answered_once_and_recorded() -> Result<()> {
         use unum_proto::client::{Question, QuestionAnswer};
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db).await?;
         let c = chats.create("test", None).await?;
         start(&c).await?;

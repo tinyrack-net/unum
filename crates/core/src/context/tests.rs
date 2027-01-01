@@ -12,7 +12,10 @@ async fn million_window_manual_summary_caps_chat_completions_request() -> Result
     let (llm, requests) = scripted_model(|_| Ok("handoff".into())).await?;
     let llm = llm.with_window(Some(1_000_000));
     let manager = Manager::new(&llm, "system", &[])?;
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     conv.commit_reply(&Message::user(" data".repeat(2000))).await?;
     let cmd = ChatCommand::Compact { instructions: String::new() };
     let (_, _, cp) = manager.prepare(&conv, Some(&cmd), false).await?;
@@ -28,7 +31,10 @@ async fn separate_input_limit_bounds_history_and_summary_chunks() -> Result<()> 
     llm.input_limit = Some(4096);
     let manager = Manager::new(&llm, "system", &[])?;
     assert_eq!(manager.budget + manager.fixed, 4096 - 4096 / 20);
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     conv.commit_reply(&Message::assistant(" data".repeat(10000))).await?;
     conv.commit_reply(&Message::user("last")).await?;
     let (_, _, cp) = manager.prepare(&conv, None, false).await?;
@@ -118,7 +124,7 @@ async fn exercise(window: usize, input: String) -> Result<()> {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let conversations = Conversations::load(db.clone()).await?;
     let conv = conversations.create("test", None).await?;
     conv.commit_reply(&Message::user(input)).await?;
@@ -161,7 +167,7 @@ async fn verbose_model(failures: usize) -> Result<(LlmClient, Arc<std::sync::Mut
 async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> Result<()> {
     let (llm, calls) = verbose_model(usize::MAX).await?;
     let manager = Manager::new(&llm, "mandatory", &[])?;
-    let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conversations = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let conv = conversations.create("test", None).await?;
     let mut call = Message::assistant("calling");
     call.tool_calls
@@ -200,7 +206,7 @@ async fn proactive_failure_keeps_full_request_but_manual_and_required_fail() -> 
 async fn overflow_repartitions_nonshrinking_input() -> Result<()> {
     let (llm, calls) = verbose_model(1).await?;
     let manager = Manager::new(&llm, "mandatory", &[])?;
-    let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conversations = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let conv = conversations.create("test", None).await?;
     conv.commit_reply(&Message::assistant(" data".repeat(1500))).await?;
     conv.commit_reply(&Message::user("latest instruction")).await?;
@@ -257,7 +263,7 @@ fn sized(manager: &Manager<'_>, tokens: usize) -> Message {
 async fn automatic_and_manual_boundaries() -> Result<()> {
     let (llm, log) = scripted_model(|_| Ok("summary".into())).await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let command = ChatCommand::Compact { instructions: "keep paths".into() };
     let threshold = manager.budget * 9 / 10;
     for (tokens, cmd, trigger) in [
@@ -290,7 +296,7 @@ async fn repeated_manual_compaction_does_not_rewrite_a_handoff_for_a_tiny_tail()
     let (llm, log) =
         scripted_model(|n| Ok(if n == 1 { " saved".repeat(150) } else { "replacement".into() })).await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
     let command = ChatCommand::Compact { instructions: String::new() };
     conv.commit_reply(&Message::assistant(format!("original{}", " a".repeat(1800)))).await?;
@@ -339,7 +345,7 @@ async fn repeated_manual_compaction_does_not_rewrite_a_handoff_for_a_tiny_tail()
 async fn overflow_can_shrink_a_prefix_even_if_latest_exceeds_retry_target() -> Result<()> {
     let (llm, log) = scripted_model(|_| Ok("handoff".into())).await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let conv = chats.create("test", None).await?;
     conv.commit_reply(&Message::assistant(" old".repeat(500))).await?;
     let latest = Message::user(" new".repeat(1800));
@@ -363,7 +369,7 @@ async fn summary_overflow_retries_smaller_chunks_but_bad_requests_do_not_retry()
         scripted_model(|n| if n == 1 { Err(StatusCode::PAYLOAD_TOO_LARGE) } else { Ok("summary".into()) })
             .await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let conv = chats.create("test", None).await?;
     conv.commit_reply(&sized(&manager, 2000)).await?;
     let command = ChatCommand::Compact { instructions: String::new() };
@@ -391,7 +397,10 @@ async fn summary_overflow_retries_smaller_chunks_but_bad_requests_do_not_retry()
 async fn a_fitting_handoff_above_generation_target_is_accepted() -> Result<()> {
     let (llm, log) = scripted_model(|i| Ok(if i == 1 { " a".repeat(200) } else { "short".into() })).await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     conv.commit_reply(&sized(&manager, 300)).await?;
     let command = ChatCommand::Compact { instructions: String::new() };
     let (_, _, cp) = manager.prepare(&conv, Some(&command), false).await?;
@@ -409,7 +418,10 @@ async fn repeated_compaction_updates_one_handoff() -> Result<()> {
     let (llm, log) =
         scripted_model(|i| Ok(if i == 1 { "keep src/retry.rs".into() } else { "updated".into() })).await?;
     let manager = Manager::new(&llm, "system", &[])?;
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     let command = ChatCommand::Compact { instructions: String::new() };
     for _ in 0..3 {
         conv.commit_reply(&sized(&manager, 1500)).await?;
@@ -429,7 +441,7 @@ async fn repeated_compaction_updates_one_handoff() -> Result<()> {
 
 #[tokio::test]
 async fn checkpoint_budget_includes_fixed_costs_across_windows() -> Result<()> {
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let chats = Conversations::load(db).await?;
     let (base, log) = scripted_model(|_| Ok(" handoff".repeat(30))).await?;
     let system = " fixed".repeat(3500);
@@ -464,7 +476,10 @@ async fn oversized_fixed_costs_do_not_force_a_retry_loop() -> Result<()> {
     let system = " fixed".repeat(1400);
     let manager = Manager::new(&llm, &system, &[])?;
     assert!(manager.fixed > llm.window * 3 / 10);
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     conv.commit_reply(&sized(&manager, manager.budget)).await?;
     conv.commit_reply(&Message::user("keep this")).await?;
     let (messages, usage, cp) = manager.prepare(&conv, None, false).await?;
@@ -478,7 +493,10 @@ async fn oversized_fixed_costs_do_not_force_a_retry_loop() -> Result<()> {
 
 #[tokio::test]
 async fn goal_switch_preserves_history_prefix_and_tool_tail() -> Result<()> {
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     let llm = LlmClient::new(String::new(), None, "test".into());
     let route = unum_proto::client::TurnModel {
         agent_id: None,
@@ -527,7 +545,10 @@ async fn goal_switch_preserves_history_prefix_and_tool_tail() -> Result<()> {
 
 #[tokio::test]
 async fn unchanged_goal_snapshot_survives_reports_turns_and_continuations() -> Result<()> {
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     let llm = LlmClient::new(String::new(), None, "test".into());
     let route = unum_proto::client::TurnModel {
         agent_id: None,
@@ -596,7 +617,10 @@ async fn unchanged_goal_snapshot_survives_reports_turns_and_continuations() -> R
 async fn goal_is_charged_as_fixed_user_input_after_compaction() -> Result<()> {
     use unum_proto::client::TurnModel;
     let (llm, _) = scripted_model(|_| Ok("lossy handoff".into())).await?;
-    let conv = Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+    let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+        .await?
+        .create("test", None)
+        .await?;
     let route = TurnModel {
         agent_id: None,
         provider: uuid::Uuid::nil(),
@@ -649,7 +673,7 @@ const PINNED_FRAGMENT: &str = "Unum context checkpoint. This is only a fragment,
 #[tokio::test]
 async fn goal_and_omitted_media_texts_are_pinned() -> Result<()> {
     use crate::{chat::prepare_turn, llm::MediaPart};
-    let db = Db::connect("sqlite::memory:").await?;
+    let db = Db::connect(&unum_test_db::fresh().await?).await?;
     let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
     let route = unum_proto::client::TurnModel {
         agent_id: None,
@@ -701,8 +725,10 @@ async fn auto_accepts_shrinking_history_above_old_ceiling_and_rejects_growth() -
         let (llm, log) =
             scripted_model(move |_| Ok(" a".repeat(if oversized { 2400 } else { 1200 }))).await?;
         let manager = Manager::new(&llm, "system", &[])?;
-        let conv =
-            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+            .await?
+            .create("test", None)
+            .await?;
         let retained = (manager.budget / 4).min(64_000);
         let latest = Message::user("continue without changing the schema");
         let tail = sized(&manager, retained - manager.cost(&latest));
@@ -734,7 +760,7 @@ async fn large_handoff_is_not_resummarized() -> Result<()> {
     let (llm, calls) = scripted_model(|n| Ok(" data".repeat(if n == 1 { 19044 } else { 19666 }))).await?;
     let llm = llm.with_window(Some(1_050_000));
     let manager = Manager::new(&llm, "mandatory", &[])?;
-    let conversations = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+    let conversations = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
     let conv = conversations.create("test", None).await?;
     let summary =
         manager.reduce(&conv, vec![" a".repeat(810000)], ("summary", "fragment"), 270000, false).await?;

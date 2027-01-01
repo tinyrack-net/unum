@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
@@ -101,6 +103,23 @@ class _Harness {
 }
 
 void main() {
+  testWidgets('dragging a collapsed tool header never selects preceding transcript text', (t) async {
+    final h = await _Harness.mount(t, running: false);
+    final group = h.group(6);
+    await h.place(group);
+    final drag = await t.startGesture(t.getCenter(group), kind: PointerDeviceKind.mouse);
+    await t.pump(const Duration(milliseconds: 320));
+    await drag.moveBy(const Offset(-100, -65));
+    await t.pump();
+    await drag.moveBy(const Offset(-180, -85));
+    await drag.up();
+    await h.idle(12);
+    expect(t.widget<TRChatToolDisclosure>(group).open, isFalse);
+    expect(t.renderObjectList<RenderParagraph>(find.byType(RichText)).expand((p) => p.selections), isEmpty);
+    await h.tap(group);
+    await h.idle(20);
+    expect(t.widget<TRChatToolDisclosure>(group).open, isTrue);
+  });
   for (final width in [390.0, 1280.0]) {
     for (final ms in [8, 16, 100]) {
       testWidgets('opens and closes in place while a reply streams ($width, $ms ms)', (t) async {

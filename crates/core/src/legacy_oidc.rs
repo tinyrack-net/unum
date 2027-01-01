@@ -79,7 +79,7 @@ mod tests {
     #[tokio::test]
     async fn sessionless_legacy_admin_is_recovered_once_without_resetting_data() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        exercise_upgrade(unum_proto::sqlite::url(&tmp.path().join("legacy.db"))).await
+        exercise_upgrade(unum_test_db::for_path(&tmp.path().join("legacy.db")).await?).await
     }
 
     #[tokio::test]
@@ -137,7 +137,7 @@ mod tests {
 
     #[tokio::test]
     async fn restoration_fails_closed_for_fresh_or_conflicting_installations() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let store = Store::new(db.clone());
         assert!(restore(&store, ISSUER, "original").await.is_err());
         sqlx::query("INSERT INTO settings(owner_id,key,value) VALUES($1,'setup_completed','true')")

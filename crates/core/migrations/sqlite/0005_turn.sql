@@ -1,1 +1,0 @@
-ALTER TABLE conversations ADD COLUMN running BIGINT NOT NULL DEFAULT 0;

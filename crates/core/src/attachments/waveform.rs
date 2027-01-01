@@ -224,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn compressed_audio_tracks_actual_amplitude_and_attachment_lifecycle() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         for (name, data) in SAMPLES {
             let id = a.upload(name, data.to_vec()).await?.id;
@@ -249,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn large_audio_is_range_read_and_stops_before_the_end() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let mut long = SAMPLES[2].1.repeat(64);
         // The decoder must not reach this tail. render() also rejects inputs

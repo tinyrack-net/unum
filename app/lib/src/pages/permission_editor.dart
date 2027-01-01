@@ -58,7 +58,7 @@ class PermissionItem {
   });
   final String key, label;
 
-  /// [readOnly] caps the choice below Allow. [reads] marks a service tool that
+  /// [readOnly] caps the choice below Allow. [reads] marks a tool that
   /// a remembered read (`read:<key>`) still covers.
   final bool readOnly, enabled, reads;
 
@@ -251,8 +251,10 @@ class _PermissionEditorState extends State<PermissionEditor> with CommandLane, S
   /// rule and to a blocking rule, but takes precedence over the mode.
   String? _own(PermissionItem item, Map<String, String> rules) =>
       rules[item.key] ??
-      (!widget.profile &&
-              item.reads &&
+      (item.reads &&
+              (!widget.profile ||
+                  (item.global == 'ask' &&
+                      inheritedToolRule(rules, item.key, advertised: item.advertised) == null)) &&
               rules['read:${item.key}'] == 'auto' &&
               inheritedToolRule(rules, item.key) != 'deny'
           ? 'auto'

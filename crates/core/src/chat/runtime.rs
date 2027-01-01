@@ -128,7 +128,7 @@ mod tests {
     use super::*;
 
     async fn owners() -> Result<(Conversations, Conversations)> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'second@example.invalid','Second','user','active')")
             .bind(id.to_string()).execute(&db.pool).await?;
@@ -236,14 +236,14 @@ mod tests {
                 .execute(&b.db.pool)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+            assert!(error.as_database_error().is_some_and(|e| e.is_foreign_key_violation()), "{error}");
         }
         Ok(())
     }
 
     #[tokio::test]
     async fn independent_chats_do_not_wait_for_other_turns_to_finish() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let route = TurnModel {
             agent_id: None,
             provider: Uuid::nil(),
@@ -270,7 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn cold_opens_share_one_runtime_and_release_it() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let id = chats.create("chat", None).await?.id;
         assert!(chats.runtimes.live.lock().unwrap().is_empty());
@@ -295,7 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_and_metadata_queries_do_not_decode_idle_bodies() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let project = Uuid::new_v4();
         seed_project(&db, project).await?;
         let chats = Conversations::load(db.clone()).await?;

@@ -1,8 +1,20 @@
 (async () => {
   const { bindings, inputs, responses, tool_results, args, storage: state } = JSON.parse(snapshot);
   const outputs = Object.create(null), binary = Object.create(null);
+  const {bindFetchError, unhandledFetch} = (() => {
+    const faults = new WeakMap();
+    const take = globalThis.takeFetchFault;
+    delete globalThis.takeFetchFault;
+    const get = faults.get.bind(faults), set = faults.set.bind(faults);
+    return {
+      bindFetchError(error) { const mark = take?.(); if (mark) set(error, mark); },
+      unhandledFetch(error) { const mark = get(error); if (!mark) return false; mark(); return true; },
+    };
+  })();
   function call(frame) {
-    const reply = JSON.parse(hostCall(JSON.stringify(frame)) || 'null');
+    const raw = hostCall(JSON.stringify(frame));
+    if (raw instanceof Uint8Array) return raw;
+    const reply = JSON.parse(raw || 'null');
     if (!reply || reply.error) throw Error(reply?.error || 'Host disconnected');
     return reply;
   }
@@ -16,6 +28,7 @@
   const browser = bindings && !bindings.document ? undefined : (() => {
     let projectDocument;
     const tick = browserTick;
+    const maxWaitMs = Number("/*WAIT_MS*/");
     function tool(name, args) {
       return invoke(name, {tool: {name, arguments: args}});
     }
@@ -163,13 +176,13 @@
           }
           return links;
         },
-        async waitFor(selector, {timeoutMs = 5000, deep} = {}) {
+        async waitFor(selector, {timeoutMs = Math.min(5000,maxWaitMs), deep} = {}) {
           checkSelector(selector);
-          if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 10000)
-            throw RangeError('Expected timeoutMs from 0 to 10000');
+          if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > maxWaitMs)
+            throw RangeError('Expected timeoutMs from 0 to '+maxWaitMs);
           const deadline = tick(0) + timeoutMs;
           // One immediate read, then back off. Never retry a host error or perform an action.
-          for (let attempt = 0; attempt < 13; attempt++) {
+          for (let attempt = 0; attempt <= Math.ceil(timeoutMs/1000)+2; attempt++) {
             const match = first(selector, {deep}, true);
             if (match) return match;
             const remaining = deadline - tick(0);
@@ -208,8 +221,20 @@
       },
     };
   })();
+  /*STREAMS*/
+  /*URL*/
+  let nextSink = 0;
+  const pipeChunk=Number('/*PIPE_CHUNK*/');
+  function pushBytes(id, bytes) {
+    if (!(bytes instanceof Uint8Array)) throw TypeError('Expected Uint8Array');
+    for (let offset=0;offset<bytes.length;offset+=pipeChunk) {
+      const ack=JSON.parse(hostPush(id,bytes.subarray(offset,offset+pipeChunk)) || 'null');
+      if (!ack || ack.error) throw TypeError('Transfer interrupted');
+    }
+  }
+  /*WEB_FILES*/
   /*FETCH*/
-  const http = createFetch(browserTick);
+  const http = createFetch(browserTick, call);
   delete globalThis.browserTick;
   const {vault} = http;
   const fetch = bindings && !bindings.fetch ? undefined : http.fetch;
@@ -224,11 +249,11 @@
   function decode(data) {
     const values=decodeBytes(data);
     if (!values) throw Error('Invalid base64');
-    return new Uint8Array(values);
+    return values;
   }
   // Only the fixed capsule wrappers pass these locals into guest modules.
   let capsuleVault, capsuleNet, capsulePermissions;
-  if (typeof podSql === 'function') {
+  if (capsuleHost) {
     function decision(group, key) {
       if (typeof hostCall === 'undefined' || typeof key !== 'string') return 'deny';
       const grants = call({permissions:{}}).value[group];
@@ -303,6 +328,36 @@
   function record(...values) { log += values.map(format).join(' ') + '\n'; }
   const console = { log: record, warn: record, error: record, debug: record };
   const files = {
+    async open(id) {
+      const name=String(id);
+      if(typeof hostCall==='undefined') {
+        if(!Object.hasOwn(inputs,name)) throw Error('Missing mock file');
+        return new File([decode(inputs[name])],name);
+      }
+      const info=call({file_open:{name}});
+      return hostFile(info.name,info.size,info.type,(offset,length)=>files.read(name,offset,length));
+    },
+    async create(name) {
+      if(typeof hostPush!=='function') throw TypeError('A live file destination is required');
+      name=String(name);
+      const id=++nextSink;
+      call({file_save:{name,id}});
+      let result;
+      const writable=new WritableStream({
+        write(bytes){pushBytes(id,bytes);},
+        close(){result=call({finish:{id,cancel:false}});},
+        abort(){call({finish:{id,cancel:true}});},
+      });
+      return {name,writable,get result(){return result;}};
+    },
+    async save(name,source) {
+      if (source instanceof Blob) source=source.stream();
+      if (!(source instanceof ReadableStream)) source=new Blob([source]).stream();
+      if (source.locked || streamDisturbed(source)) throw TypeError('Body already in use');
+      const file=await files.create(name);
+      await source.pipeTo(file.writable);
+      return file.result;
+    },
     async readText(name) {
       trace.push('read ' + name);
       if (Object.hasOwn(outputs, name)) return outputs[name];
@@ -317,15 +372,19 @@
         if (!Object.hasOwn(inputs,name)) throw Error('Missing mock file');
         return decode(inputs[name]).slice(offset,offset+length);
       }
-      return decode(call({read:{name,offset,length}}).body);
+      const reply = call({read:{name,offset,length}});
+      return reply instanceof Uint8Array ? reply : decode(reply.body);
     },
     async write(name,bytes){trace.push('write bytes '+name);delete outputs[name];binary[name]=encodeBytes(Array.from(bytes));},
   };
   if (bindings && !bindings.read) {
+    delete files.open;
     delete files.read;
     delete files.readText;
   }
   if (bindings && !bindings.write) {
+    delete files.save;
+    delete files.create;
     delete files.write;
     delete files.writeText;
   }
@@ -347,6 +406,6 @@
       try { await fn(); tests.push({ name, error: null }); }
       catch (e) { tests.push({ name, error: describe(e) }); }
     }
-  } catch (e) { error = describe(e); }
+  } catch (e) { error = unhandledFetch(e) ? "Network request failed" : describe(e); }
   return JSON.stringify({ log, error, tests, trace, result: result ?? null, files: outputs, binary_files: binary, storage: state });
 })();

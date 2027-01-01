@@ -269,6 +269,7 @@ void main() {
         expect(jsonDecode(r.body), {
           'revision': 8,
           'generation': 3,
+          'stream': true,
           'request': {'method': 'GET', 'path': '/data'},
         });
         return http.Response(

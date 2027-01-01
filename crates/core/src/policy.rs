@@ -117,7 +117,7 @@ fn profile_rule(rules: &Rules, name: &str, service: Option<&str>) -> Option<Deci
         .or_else(|| rules.get("*").copied())
 }
 
-/// Remembered approvals are global; never store one for a profile decision.
+/// An explicit profile rule or mandatory ceiling cannot be remembered away.
 pub fn agent_scoped(p: &Policy, name: &str, service: Option<&str>) -> bool {
     profiles(p).chain(&p.ceilings).any(|r| profile_rule(r, name, service).is_some())
         || (service.is_none()
@@ -168,6 +168,11 @@ pub fn override_for(p: &Policy, name: &str, service: Option<&str>) -> Option<Dec
     resolve(p, name, service, lookup(&p.rules, service.unwrap_or(name)))
 }
 
+/// Closed list: no effectful, browser, script, or argument-dependent tools.
+pub(crate) fn rememberable_builtin(name: &str) -> bool {
+    matches!(name, "device_list" | "time_now" | "env_list" | "skill_read" | "skill_list" | "skill_tree")
+}
+
 pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, args: &Value) -> Decision {
     use Decision::*;
     // A control requires spawn, which itself requires run. Without a rule
@@ -188,6 +193,17 @@ pub fn decide(p: &Policy, name: &str, service: Option<&str>, read_only: bool, ar
         global = Some(Auto);
     }
     let result = resolve(p, name, service, global).unwrap_or_else(|| fallback(p.mode, name, read_only, args));
+    // Card grants belong to one agent. Never use them for delegated calls,
+    // explicit profile decisions, or a service reclassified as a write.
+    if result == Ask
+        && p.delegated_by.is_none()
+        && p.parent_guards.is_empty()
+        && service.map_or_else(|| rememberable_builtin(name), |_| read_only)
+        && !agent_scoped(p, name, service)
+        && p.agent_overrides.get(&format!("read:{}", service.unwrap_or(name))) == Some(&Auto)
+    {
+        return Auto;
+    }
     if service.is_none() && matches!(name, "file_edit" | "file_preview") {
         return strictest(result, decide(p, "file_read", None, false, args));
     }

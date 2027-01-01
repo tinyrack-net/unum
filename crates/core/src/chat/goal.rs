@@ -296,7 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn completed_goals_can_be_replaced_by_user_or_agent() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         command(&c, start()).await?;
         for by_agent in [false, true] {
@@ -323,7 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn unfinished_replacement_requires_the_exact_confirmed_snapshot() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db).await?.create("test", None).await?;
         let replace = |expected| ChatCommand::Goal { objective: "next".into(), replace_goal: Some(expected) };
         command(&c, start()).await?;
@@ -361,16 +361,21 @@ mod tests {
 
     #[tokio::test]
     async fn creation_is_single_winner_and_never_publishes_failed_writes() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         assert!(c.create_goal("idle").await.is_err());
         prepare_turn(&c, "keep going".into(), None, route(), false, vec![]).await?;
         let mut events = c.open().events;
         assert!(c.create_goal("  ").await.is_err());
-        sqlx::query("CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.create_goal("failed").await.is_err());
         assert!(c.goal_status().is_none() && events.try_recv().is_err());
-        sqlx::query("DROP TRIGGER fail_goal").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail_goal ON conversations").execute(&db.pool).await?;
         let (a, b) = tokio::join!(c.create_goal("A"), c.create_goal("B"));
         assert_ne!(a.is_ok(), b.is_ok());
         let active = c.active_goal().unwrap();
@@ -386,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn racing_stop_cannot_leave_an_auto_created_goal_running() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         prepare_turn(&c, "keep going".into(), None, route(), false, vec![]).await?;
         let (created, stopped) = tokio::join!(c.create_goal("A"), c.stop_queue());
@@ -401,7 +406,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_cannot_target_changed_goals_or_skip_the_queue() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db).await?.create("test", None).await?;
         command(&c, start()).await?;
         let stale = c.current_goal().unwrap();
@@ -417,7 +422,7 @@ mod tests {
 
     #[tokio::test]
     async fn edits_are_atomic_and_resume_only_on_request() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         command(&c, start()).await?;
         c.advance_goal().await?;
@@ -438,9 +443,14 @@ mod tests {
         assert_eq!((edited.objective.as_str(), edited.status), ("third", GoalStatus::Blocked));
 
         // A failed write or a waiting message leaves the saved goal untouched.
-        sqlx::query("CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations BEGIN SELECT RAISE(FAIL,'test'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER fail_goal BEFORE UPDATE OF goal ON conversations
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(c.edit_goal(&edited, "lost", true).await.is_err());
-        sqlx::query("DROP TRIGGER fail_goal").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail_goal ON conversations").execute(&db.pool).await?;
         assert_eq!(c.current_goal().as_ref(), Some(&edited));
 
         assert!(c.edit_goal(&edited, "fourth", true).await?);
@@ -465,18 +475,19 @@ mod tests {
 
     #[tokio::test]
     async fn admission_is_atomic_and_stop_holds_queue() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         assert!(command(&c, ChatCommand::GoalResume).await.is_err());
         assert!(command(&c, ChatCommand::Goal { objective: "  ".into(), replace_goal: None }).await.is_err());
         sqlx::query(
-            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END",
+            "CREATE TRIGGER fail BEFORE INSERT ON conversation_entries
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
         )
         .execute(&db.pool)
         .await?;
         command(&c, start()).await.unwrap_err();
         assert!(c.open().goal.is_none() && c.open().items.is_empty() && !c.open().running);
-        sqlx::query("DROP TRIGGER fail").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER fail ON conversation_entries").execute(&db.pool).await?;
         let mut events = c.open().events;
         command(&c, start()).await?;
         assert!(
@@ -499,7 +510,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_failure_stop_and_clear_never_reactivate_work() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         command(&c, start()).await?;
         assert!(c.advance_goal().await?);
@@ -526,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn continuations_do_not_pause_and_terminal_states_survive_reopen() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let c = Conversations::load(db.clone()).await?.create("test", None).await?;
         command(&c, start()).await?;
         for _ in 0..201 {

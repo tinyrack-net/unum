@@ -336,11 +336,7 @@ Future<void> runUpdateCheck(
       context: context,
       builder: (context) => UpdatePrompt(
         version: release.version,
-        role: target == UpdateTarget.android
-            ? UpdateRole.mobile
-            : device.server?.running == true
-            ? UpdateRole.host
-            : UpdateRole.desktop,
+        role: target == UpdateTarget.android ? UpdateRole.mobile : UpdateRole.desktop,
       ),
     );
     if (approved != true) {

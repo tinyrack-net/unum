@@ -287,6 +287,8 @@ async fn ask_effect(
             action: None,
             remember_chat: false,
             remember_service: false,
+            subject: None,
+            remember_tool: false,
         })
         .await;
     anyhow::ensure!(

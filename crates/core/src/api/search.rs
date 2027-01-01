@@ -387,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn main_conversation_is_searchable() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let hits = find(&db, Chat, "unum").await?;
         assert_eq!(hits.len(), 1);
         let chats = crate::chat::Conversations::load(db).await?;
@@ -429,7 +429,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_search_pages_in_sql_with_one_lookahead() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         for i in 0..9 {
             sqlx::query("INSERT INTO notes(owner_id,id,title,content,revision,created_at,updated_at) VALUES ($1,$2,'Title','',1,1,1)")
                 .bind(db.owner.to_string()).bind(i.to_string()).execute(&db.pool).await?;
@@ -453,7 +453,7 @@ mod tests {
 
     #[tokio::test]
     async fn ranked_pages_cross_buckets_in_stable_recency_order() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         for i in 0..32_i64 {
             let title = match i {
                 0 => "red blue",
@@ -486,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_projects_only_public_fields() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         sqlx::query(r#"INSERT INTO scheduled_tasks(owner_id,id,definition,state,revision,next_at,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','t','{"name":"red blue","action":"hidden"}','active',1,1,1,1)"#).execute(&db.pool).await?;
         sqlx::query("INSERT INTO mcp_servers(owner_id,id,title,name,url,auth,enabled,source,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','m','red','blue','https://hidden','none',1,'user',1,1)").execute(&db.pool).await?;
         sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001','p','red','env','/blue',1,1)").execute(&db.pool).await?;
@@ -504,7 +504,7 @@ mod tests {
 
     #[tokio::test]
     async fn matches_only_visible_text_in_both_storage_formats() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let project = Uuid::new_v4();
         sqlx::query("INSERT INTO projects(owner_id,id,name,env,path,created_at,updated_at) VALUES ($1,$2,'test','env','/test',1,1)").bind(db.owner.to_string()).bind(project.to_string()).execute(&db.pool).await?;
         let items = json!([
@@ -550,7 +550,7 @@ mod tests {
 
     #[tokio::test]
     async fn note_body_is_literal_and_offset_counts_only_matches() -> anyhow::Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         for i in 0..54_i64 {
             sqlx::query("INSERT INTO notes(owner_id,id,title,content,revision,created_at,updated_at) VALUES ('00000000-0000-4000-8000-000000000001',$1,'Title',$2,1,1,$3)")
                 .bind(i.to_string()).bind(if i%2==0 {"안녕 %_"} else {"안녕 x"}).bind(i).execute(&db.pool).await?;

@@ -775,35 +775,25 @@ mod tests {
 }
 
 #[cfg(test)]
-async fn automatic_relay_only(
-    store: &crate::store::Store,
-    local: bool,
-) -> anyhow::Result<std::sync::Arc<ServerIdentity>> {
+async fn automatic_relay_only(store: &crate::store::Store) -> anyhow::Result<std::sync::Arc<ServerIdentity>> {
     use std::io::Write;
     let dir = tempfile::tempdir()?;
-    let key = if local {
-        None
-    } else {
-        let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
-        file.write_all(&[19; 32])?;
-        Some(file)
-    };
+    let mut key = tempfile::NamedTempFile::new_in(dir.path())?;
+    key.write_all(&[19; 32])?;
     let vault = dir.path().join("unused");
     let boot = |consent: Option<&'static str>, relay: Option<&'static str>, direct: Option<&'static str>| {
-        let path = key.as_ref().map(|file| file.path().as_os_str().to_owned());
-        crate::connect::startup_with_storage(
+        let path = Some(key.path().as_os_str().to_owned());
+        crate::connect::startup(
             &store.db.pool,
             move |name| match name {
                 "CORE_CONNECT_ENABLED" | "CORE_CONNECT_AUTO_IDENTITY" => Some("true".into()),
                 "CORE_CONNECT_IDENTITY_KEY_FILE" => path.clone(),
-                "CORE_CONNECT_LOCAL_KEYS" if local => Some("true".into()),
                 "CORE_CONNECT_REGISTER" => consent.map(Into::into),
                 "CORE_CONNECT_RELAY_URL" => relay.map(Into::into),
                 "CORE_CONNECT_DIRECT_URL" => direct.map(Into::into),
                 _ => None,
             },
             &vault,
-            local.then_some(dir.path()),
         )
     };
     let origin = Some("https://relay.invalid/");
@@ -829,9 +819,9 @@ async fn automatic_relay_only(
 #[cfg(test)]
 #[tokio::test]
 async fn relay_only_requires_consent_origin_and_confirmation() -> anyhow::Result<()> {
-    let store = crate::store::Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+    let store = crate::store::Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
     let actor = store.create_session("desktop", None).await?.0.id;
-    let identity = automatic_relay_only(&store, false).await?;
+    let identity = automatic_relay_only(&store).await?;
     for (push, remote) in [(false, true), (true, true), (true, false)] {
         let result = issue_for(
             &store,
@@ -851,25 +841,18 @@ async fn relay_only_requires_consent_origin_and_confirmation() -> anyhow::Result
 #[tokio::test]
 #[ignore = "requires sibling unum-connect with local Miniflare and isolated temporary D1"]
 async fn miniflare_remote_qr_contract() -> anyhow::Result<()> {
-    remote_qr_contract(None).await
+    remote_qr_contract(false).await
 }
 
 #[cfg(test)]
 #[tokio::test]
 #[ignore = "requires sibling unum-connect with local Miniflare and isolated temporary D1"]
 async fn miniflare_automatic_relay_only_qr_contract() -> anyhow::Result<()> {
-    remote_qr_contract(Some(false)).await
+    remote_qr_contract(true).await
 }
 
 #[cfg(test)]
-#[tokio::test]
-#[ignore = "requires sibling unum-connect with local Miniflare and isolated temporary D1"]
-async fn miniflare_local_keys_relay_only_qr_contract() -> anyhow::Result<()> {
-    remote_qr_contract(Some(true)).await
-}
-
-#[cfg(test)]
-async fn remote_qr_contract(automatic_local_keys: Option<bool>) -> anyhow::Result<()> {
+async fn remote_qr_contract(automatic: bool) -> anyhow::Result<()> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -883,10 +866,10 @@ async fn remote_qr_contract(automatic_local_keys: Option<bool>) -> anyhow::Resul
     tokio::time::timeout(std::time::Duration::from_secs(35), async {
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let port = lines.next_line().await?.ok_or_else(|| anyhow::anyhow!("Miniflare not ready"))?.parse()?;
-        let store = crate::store::Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = crate::store::Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let actor = store.create_session("desktop", None).await?.0.id;
-        let (identity, leaf) = if let Some(local) = automatic_local_keys {
-            let id = automatic_relay_only(&store, local).await?;
+        let (identity, leaf) = if automatic {
+            let id = automatic_relay_only(&store).await?;
             assert!(!id.registration_allows_push());
             let leaf = id.confirm_loopback(&store.db.pool, port).await?;
             assert_eq!(id.relay_origin(), Some("https://relay.invalid"));
@@ -935,7 +918,7 @@ async fn miniflare_remote_push_qr_contract() -> anyhow::Result<()> {
         let port = lines.next_line().await?.ok_or_else(|| anyhow::anyhow!("Miniflare not ready"))?.parse()?;
         let (identity, leaf) = ServerIdentity::miniflare(port).await?;
         let identity = identity.with_test_push_key()?;
-        let store = crate::store::Store::new(crate::db::Db::connect("sqlite::memory:").await?);
+        let store = crate::store::Store::new(crate::db::Db::connect(&unum_test_db::fresh().await?).await?);
         let actor = store.create_session("desktop", None).await?.0.id;
         let (status, Json(issued)) = issue_for(
             &store,

@@ -352,6 +352,123 @@ void main() {
       return PodBridge(queries: queries, pod: server.pod, refresh: refresh)..generation = server.generation;
     }
 
+    group('browser streams', () {
+      const id = 'e3d00932-d08a-4ecb-b91b-0d5ec9cc872c';
+      const open = [1, 'GET', '/api/items', null, null];
+      late PodBridge view;
+      late List<Map<String, dynamic>> parts;
+      late Future<http.Response> Function() read;
+      setUp(() {
+        parts = [];
+        read = () async => http.Response('revoked', 409);
+        final api = CoreApi(
+          const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+          client: MockClient((r) async {
+            expect(r.method, 'POST');
+            expect(r.headers['authorization'], 'Bearer test');
+            final data = jsonDecode(r.body) as Map<String, dynamic>;
+            if (r.url.path == '/api/capsules/a%20b/browser') {
+              expect(data['stream'], true);
+              expect(data['request'], {'method': 'GET', 'path': '/api/items'});
+              return http.Response(
+                jsonEncode({
+                  'revision': 5,
+                  'generation': 7,
+                  'stream': id,
+                  'response': {'status': 201, 'body': 'ignored', 'content_type': 'text/plain'},
+                }),
+                200,
+              );
+            }
+            expect(r.url.path, '/api/capsules/a%20b/browser/stream');
+            parts.add(data);
+            if (data['cancel'] == true) return http.Response('{"done":true,"chunk":""}', 200);
+            return read();
+          }),
+        );
+        final queries = SessionQueries(api);
+        addTearDown(queries.dispose);
+        view = PodBridge(
+          queries: queries,
+          pod: const PodSummary('a b', 'A', 5, hasView: true),
+          refresh: null,
+        );
+      });
+
+      test('only a live sequence and the next part can pull; UUID stays private', () async {
+        expect(await view.request(open), [201, 'text/plain', '', true]);
+        expect(view.generation, 7);
+        for (final packet in [
+          [2, 'pull', 0],
+          [1, 'pull', 1],
+          [1, 'cancel', -1],
+          [1, 'read', 0],
+        ]) {
+          await expectLater(view.request(packet), throwsFormatException);
+        }
+        expect(parts, isEmpty);
+        final pending = Completer<http.Response>();
+        read = () => pending.future;
+        final first = view.request([1, 'pull', 0]);
+        await expectLater(view.request([1, 'pull', 0]), throwsFormatException);
+        pending.complete(http.Response('{"done":false,"chunk":"YQ=="}', 200));
+        expect(await first, [false, 'YQ==']);
+        await expectLater(view.request([1, 'cancel', 0]), throwsFormatException);
+        read = () async => http.Response('{"done":true,"chunk":"Yg=="}', 200);
+        expect(await view.request([1, 'pull', 1]), [true, 'Yg==']);
+        await expectLater(view.request([1, 'pull', 2]), throwsFormatException);
+        expect(parts, [
+          for (var i = 0; i < 2; i++) {'stream': id, 'revision': 5, 'part': i, 'cancel': false},
+        ]);
+      });
+
+      test('explicit cancel consumes the cursor and failures are not retried', () async {
+        await view.request(open);
+        expect(await view.request([1, 'cancel', 0]), [true, '']);
+        await expectLater(view.request([1, 'pull', 0]), throwsFormatException);
+        await view.request([2, 'GET', '/api/items', null, null]);
+        await expectLater(view.request([2, 'pull', 0]), throwsA(isA<ApiException>()));
+        await expectLater(view.request([2, 'pull', 0]), throwsFormatException);
+        view.shutdown();
+        await Future<void>.delayed(Duration.zero);
+        expect(parts.map((p) => p['cancel']), [true, false]);
+      });
+
+      test('interrupted upstream and network loss reject only the reader, without replay', () async {
+        await view.request(open);
+        read = () async => http.Response('{"code":"interrupted","error":"upstream"}', 502);
+        expect(await view.request([1, 'pull', 0]), [false, '']);
+        await expectLater(view.request([1, 'pull', 0]), throwsFormatException);
+        await view.request([2, 'GET', '/api/items', null, null]);
+        read = () async => throw http.ClientException('offline');
+        expect(await view.request([2, 'pull', 0]), [false, '']);
+        expect(parts, hasLength(2));
+      });
+
+      test('shutdown cancels each open cursor only once', () async {
+        await view.request(open);
+        view.shutdown();
+        view.shutdown();
+        await Future<void>.delayed(Duration.zero);
+        expect(parts.single, {'stream': id, 'revision': 5, 'part': 0, 'cancel': true});
+      });
+
+      test('shutdown cancels a late pull at the next part just once', () async {
+        await view.request(open);
+        read = () async => http.Response('{"done":false,"chunk":"YQ=="}', 200);
+        final pending = view.request([1, 'pull', 0]);
+        view.shutdown();
+        await expectLater(pending, throwsStateError);
+        view.shutdown();
+        await expectLater(view.request(open), throwsStateError);
+        await Future<void>.delayed(Duration.zero);
+        expect(parts, [
+          {'stream': id, 'revision': 5, 'part': 0, 'cancel': false},
+          {'stream': id, 'revision': 5, 'part': 1, 'cancel': true},
+        ]);
+      });
+    });
+
     testWidgets('only one empty sign-in request can consume a challenge; call is a server POST', (t) async {
       final server = _Server();
       final pending = Completer<String?>();

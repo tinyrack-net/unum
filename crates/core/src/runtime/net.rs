@@ -1,5 +1,5 @@
 //! Per-invocation sockets. Resolve aliases only in the host, before Vault's own scope check.
-use super::{CodeHost, Turn, access, approve, check_turn, policy};
+use super::{CodeHost, Turn, access, approve_origin, check_turn, policy};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use unum_proto::{pods::CapsuleAccess, runtime::Fetch};
@@ -122,27 +122,34 @@ impl<'a> ToolSockets<'a> {
     pub(super) async fn call(
         &mut self,
         turn: &Turn<'_>,
-        host: &CodeHost<'_>,
+        host: &mut CodeHost<'_>,
         policy: &policy::Policy,
         mut args: Value,
     ) -> Result<Value> {
-        let id = host.capsule_stack().last().context("sockets require a capsule")?;
-        let a = access::load(turn.server, id).await?;
-        if authorize(&self.sockets, &a, &mut args)?
+        let id = host.capsule_stack().last().context("sockets require a capsule")?.clone();
+        let a = access::load(turn.server, &id).await?;
+        if authorize(&self.sockets, &access::effective(a.clone(), policy), &mut args)?
             && matches!(args["op"].as_str(), Some("connect" | "startTls"))
         {
             ensure!(!turn.conv.unattended() && turn.refresh.is_none(), "interactive approval required");
-            approve(
+            let origin = endpoint(&self.sockets, &args)?;
+            approve_origin(
                 turn,
-                "net",
-                json!({"capsule":id,"origin":endpoint(&self.sockets,&args)?,"request":args}),
+                host,
+                policy,
+                &a,
+                &origin,
+                args["op"].as_str().context("missing operation")?,
             )
             .await?;
         }
         check_turn(turn)?;
-        let _guard = access::credential_use(turn.server).await;
-        ensure!(&turn.current_policy().await? == policy, "Permissions changed; request the tool again");
-        turn.runtime.check_capsule_stamp(id, self.stamp).await?;
+        let guard = access::credential_use(turn.server).await;
+        ensure!(
+            &guard.validate(turn.current_policy()).await? == policy,
+            "Permissions changed; request the tool again"
+        );
+        turn.runtime.check_capsule_stamp(&id, self.stamp).await?;
         let approved = endpoint(&self.sockets, &args)?;
         self.sockets.call_authorized(turn.vault, args, &approved).await
     }

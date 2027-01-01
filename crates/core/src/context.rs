@@ -618,8 +618,10 @@ mod accounting_tests {
 
     #[tokio::test]
     async fn vision_projection_is_shared_by_estimate_prepare_and_cutoff() -> Result<()> {
-        let conv =
-            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+            .await?
+            .create("test", None)
+            .await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let mut manager = Manager::new(&llm, "system", &[])?;
         let mut user = Message::user("photo");
@@ -651,7 +653,7 @@ mod accounting_tests {
 
     #[tokio::test]
     async fn provider_input_is_not_a_measurement_of_the_next_turn() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = Manager::new(&llm, "system", &[])?;

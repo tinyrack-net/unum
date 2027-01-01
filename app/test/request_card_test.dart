@@ -405,6 +405,54 @@ void main() {
     expect(responses.replies, ['chat:req']);
   });
 
+  for (final (tool, subject, label, always) in [
+    ('time_now', {'kind': 'agent', 'id': 'a', 'name': 'Planner'}, 'Agent: Planner', 'Always allow this tool'),
+    ('time_now', {'kind': 'capsule', 'id': 'clock'}, 'Capsule: clock', 'Always allow this tool'),
+    ('fetch', {'kind': 'capsule', 'id': 'weather'}, 'Capsule: weather', 'Always allow this destination'),
+  ]) {
+    testWidgets('$label limits the always option to the advertised scope', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: appDelegates,
+          theme: TinyrackTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RequestCard(
+                id: 'req',
+                responder: responses,
+                state: const RequestPending(),
+                request: AgentRequest.fromJson({
+                  'kind': 'approval',
+                  'tool': tool,
+                  'subject': subject,
+                  'summary': '',
+                  'arguments': {
+                    'capsule': 'untrusted',
+                    if (tool == 'fetch') 'origin': 'https://weather.test',
+                  },
+                  'remember_chat': true,
+                  'remember_tool': true,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = tester.widget<TRChatRequestCard>(find.byType(TRChatRequestCard));
+      expect(card.eyebrow, label);
+      if (tool == 'fetch') expect(card.description, contains('including writes'));
+      expect(find.text('Allow once'), findsOneWidget);
+      expect(find.text('Deny'), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byType(TRMenu), matching: find.byType(TRButton)).last);
+      await tester.pumpAndSettle();
+      expect(responses.replies, isEmpty);
+      await tester.tap(find.text(always));
+      await tester.pumpAndSettle();
+      expect(responses.replies, ['tool:req']);
+    });
+  }
+
   testWidgets('reviewing a command does not grant permission', (tester) async {
     const args = {'env': 'studio-1', 'cmd': 'echo test'};
     await tester.pumpWidget(approval('env_exec', args));

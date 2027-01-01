@@ -101,10 +101,12 @@ void main() {
       SetupPage(
         config: session.config!,
         status: session.status!,
-        localCode: 'demo',
         onDone: (_) => fail('unexpected setup'),
       ),
     );
+    await t.enterText(field(l.setupCode), 'demo');
+    await t.tap(find.text(l.commonContinue));
+    await t.pumpAndSettle();
     expect(find.text(l.setupLength), findsOneWidget);
     await t.enterText(field(l.authEmail), "member@example.test");
     await t.enterText(field(l.authPassword), 'demo-input');

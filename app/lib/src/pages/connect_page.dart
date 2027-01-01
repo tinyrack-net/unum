@@ -20,7 +20,6 @@ import '../widgets.dart';
 class ConnectPage extends StatefulWidget {
   const ConnectPage({
     required this.onConnect,
-    this.onLocal,
     this.onPair,
     this.initialUrl,
     this.error,
@@ -28,7 +27,6 @@ class ConnectPage extends StatefulWidget {
   });
 
   final Future<void> Function(String url, bool Function() current) onConnect;
-  final Future<void> Function()? onLocal;
 
   /// Only supply a real pairing flow. It owns navigation after approval.
   final PairFlow? onPair;
@@ -224,7 +222,6 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
   }
 
   late String? _error = widget.error;
-  late bool _remote = widget.initialUrl?.trim().isNotEmpty ?? false;
   int _revision = 0;
 
   @override
@@ -268,53 +265,8 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
   Widget build(BuildContext context) {
     final l = context.l10n;
     if (_invite case final invite?) return _confirmation(l, invite);
-    final local = widget.onLocal;
-    if (local != null && !_remote) {
-      return AuthScaffold(
-        title: l.desktopChoice,
-        allowLanguageChange: true,
-        fields: [
-          if (widget.error case final message?) ErrorAlert(message),
-          TRListCard(
-            children: [
-              TRNavigationRow(
-                leading: const Icon(LucideIcons.monitor),
-                label: AppText.paneTitle(l.desktopStart),
-                description: AppText.support(l.onboardLocal),
-                enabled: !commandBusy,
-                onPressed: () => runCommand(local),
-              ),
-              TRNavigationRow(
-                leading: const Icon(LucideIcons.link),
-                label: AppText.paneTitle(l.connectExisting),
-                description: AppText.support(l.onboardRemote),
-                enabled: !commandBusy,
-                onPressed: () {
-                  if (commandBusy) return;
-                  setState(() {
-                    _remote = true;
-                    _error = null;
-                  });
-                },
-              ),
-            ],
-          ),
-        ],
-        actions: const [],
-      );
-    }
-    void back() {
-      if (commandBusy) return;
-      setState(() {
-        _remote = false;
-        _revision++;
-      });
-    }
-
     final address = TRTextField(
-      help: local == null
-          ? TRDisclosureButton(label: Text(l.onboardHelp), content: AppText.detail(l.onboardHint))
-          : null,
+      help: TRDisclosureButton(label: Text(l.onboardHelp), content: AppText.detail(l.onboardHint)),
       label: l.authAddress,
       placeholder: 'https://unum.example.com',
       controller: _url,
@@ -343,27 +295,13 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
       onPressed: commandBusy || _url.text.trim().isEmpty ? null : _submit,
       child: Text(l.authConnect),
     );
-    if (widget.onPair == null || local != null) {
-      return PopScope(
-        canPop: local == null,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && local != null) back();
-        },
-        child: AuthScaffold(
-          title: l.authConnect,
-          description: l.authAddressHint,
-          allowLanguageChange: local == null,
-          fields: [address],
-          actions: [
-            if (local != null)
-              TRButton(
-                appearance: AppAction.cancel,
-                onPressed: commandBusy ? null : back,
-                child: Text(l.commonBack),
-              ),
-            connect,
-          ],
-        ),
+    if (widget.onPair == null) {
+      return AuthScaffold(
+        title: l.authConnect,
+        description: l.authAddressHint,
+        allowLanguageChange: true,
+        fields: [address],
+        actions: [connect],
       );
     }
     return ConnectQrScanner(

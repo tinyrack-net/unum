@@ -10,6 +10,8 @@ name = "unum-server"
 path = "src/main.rs"
 
 [dependencies]
+sqlparser = { version = "0.64.0", default-features = false, features = ["std", "visitor"] }
+tempfile = "3"
 unum-proto.workspace = true
 anyhow.workspace = true
 tiktoken-rs = "0.12.1"
@@ -59,7 +61,8 @@ jsonschema = { version = "0.37", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+env-hub = { path = "../env-hub", features = ["test-postgres"] }
+unum-test-db = { path = "../test-db" }
 aes-gcm = "0.11"
 tokio = { workspace = true, features = ["test-util"] }
-tempfile = "3"
-vault = { path = "../vault", features = ["mock"] }
+vault = { path = "../vault", features = ["mock", "test-postgres"] }

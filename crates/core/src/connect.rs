@@ -3,7 +3,6 @@ mod activation;
 pub(crate) mod cleanup;
 mod controller;
 mod identity;
-mod local_keys;
 mod pair;
 pub(crate) mod peer;
 mod protection;
@@ -15,7 +14,7 @@ pub(crate) mod supervisor;
 pub(crate) mod transport;
 
 pub(crate) use controller::Controller;
-pub(crate) use startup::startup_with_storage;
+pub(crate) use startup::startup;
 
 use crate::store::connect::delivery::DeliveryProtector;
 use anyhow::{Result, anyhow, ensure};
@@ -99,7 +98,7 @@ impl ServerIdentity {
         !self.push_only() && self.post_pair_push_enabled()
     }
 
-    /// Do not advertise delivery just because the local key exists. Only a
+    /// Do not advertise delivery just because a protection key exists. Only a
     /// server built for a provider-enabled central deployment may opt in.
     pub(crate) fn post_pair_push_enabled(&self) -> bool {
         self.mobile_enabled() && self.active_relay().is_some() && self.delivery_protector().is_some()

@@ -1,4 +1,4 @@
-//! Test-only stdio adapter for the Python browser and vault suites. No listener.
+//! Test-only stdio adapter for the Python browser and vault suites. Optional loopback-only test sinks.
 use anyhow::{Context, Result};
 use browser_hub::{Services, Session};
 use serde_json::{Value, from_value, json};
@@ -16,7 +16,42 @@ struct Stream {
     task: tokio::task::JoinHandle<Result<bool>>,
 }
 
+// Test-only HTTP receivers must share the module's loopback namespace. Never
+// return header contents: the test needs only paths and an exact-match bit.
+type Receipts = Arc<std::sync::Mutex<Vec<(String, bool)>>>;
+async fn receiver(expected: String, redirect: Option<String>, receipts: Receipts) -> Result<String> {
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode, Uri},
+        response::{IntoResponse, Redirect},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+        let mut values = headers.get_all("authorization").iter();
+        let matches =
+            values.next().is_some_and(|v| v.as_bytes() == expected.as_bytes()) && values.next().is_none();
+        receipts.lock().unwrap().push((uri.path().to_owned(), matches));
+        let next = redirect.clone();
+        async move {
+            if let Some(target) = next
+                && uri.path() == "/redirect"
+            {
+                let mut response = Redirect::temporary(&target).into_response();
+                *response.status_mut() = StatusCode::FOUND;
+                return response;
+            }
+            StatusCode::OK.into_response()
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(origin)
+}
+
 struct Fixture {
+    receipts: [Receipts; 2],
     vault: Vault,
     browser: vault::BrowserVault,
     services: Arc<Services>,
@@ -27,6 +62,15 @@ impl Fixture {
     async fn call(&mut self, method: &str, path: &str, data: Value) -> Result<Value> {
         let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
         match (method, parts.as_slice()) {
+            ("POST", ["receivers"]) => {
+                let expected =
+                    format!("Bearer {}", data["token"].as_str().context("missing synthetic token")?);
+                let other = receiver(expected.clone(), None, self.receipts[1].clone()).await?;
+                let origin =
+                    receiver(expected, Some(format!("{other}/sink")), self.receipts[0].clone()).await?;
+                Ok(json!([origin, other]))
+            }
+            ("GET", ["receivers"]) => Ok(json!(self.receipts.each_ref().map(|r| r.lock().unwrap().clone()))),
             ("GET", ["secrets"]) => Ok(json!(self.vault.list().await?)),
             ("POST", ["connections"]) => {
                 let target = data["endpoint"].as_str().context("missing fixture endpoint")?;
@@ -159,8 +203,14 @@ async fn main() -> Result<()> {
     let (vault, access) = Vault::open(std::env::args_os().nth(1).unwrap().into(), None, None).await?;
     let access = access.profile(PROFILE);
     let services = Arc::new(Services::new(std::env::var("TEST_CDP").unwrap_or_default(), access.clone()));
-    let mut fixture =
-        Fixture { vault, browser: access, services, sessions: HashMap::new(), streams: HashMap::new() };
+    let mut fixture = Fixture {
+        receipts: Default::default(),
+        vault,
+        browser: access,
+        services,
+        sessions: HashMap::new(),
+        streams: HashMap::new(),
+    };
     for line in std::io::stdin().lock().lines() {
         let (method, path, data): (String, String, Value) = serde_json::from_str(&line?)?;
         let result = match fixture.call(&method, &path, data).await {

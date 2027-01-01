@@ -229,7 +229,7 @@ mod tests {
     impl Fixture {
         async fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
-            let db = Db::connect(&unum_proto::sqlite::url(&dir.path().join("pair.db"))).await?;
+            let db = Db::connect(&unum_test_db::for_path(&dir.path().join("pair.db")).await?).await?;
             let store = Store::new(db);
             let actor = store.create_session("desktop", None).await?.0.id;
             let invite = store.issue_connect_invite(actor, now() + 300, false, false).await?.unwrap();

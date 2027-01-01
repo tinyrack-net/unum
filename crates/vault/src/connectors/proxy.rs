@@ -40,6 +40,12 @@ pub fn llm_stream_client() -> reqwest::Result<reqwest::Client> {
 mod model;
 pub use model::ProviderPart;
 
+// Bind the full URL without duplicating private query strings in registration metadata.
+fn mcp_registration(endpoint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("mcp:{}", hex::encode(Sha256::digest(endpoint.as_bytes())))
+}
+
 /// Opens the secret, checks where it may go, and sends the request.
 async fn proxied(
     mcp: bool,
@@ -53,16 +59,22 @@ async fn proxied(
     if secret.kind == SecretKind::BrowserState {
         return Err(not_found());
     }
-    // Only the owner-configured MCP connection can select a shared API token.
     let target = origin_of(&req.url).ok_or_else(|| bad("url must be an http(s) URL".into()))?;
-    let shared = mcp && secret.kind == SecretKind::ApiToken && target.starts_with("https://");
-    if shared {
-        secret.fields.retain(|field, _| field == "token");
-    } else if target != secret.registration {
+    let mcp_token = mcp && secret.kind == SecretKind::ApiToken;
+    let shared = mcp_token && target.starts_with("https://");
+    if secret.registration.starts_with("mcp:") {
+        // Never fall through to shared HTTPS authorization or expose the registered query.
+        if !mcp_token || mcp_registration(&req.url) != secret.registration {
+            return Err(ApiError(StatusCode::FORBIDDEN, "token belongs to another MCP endpoint".into()));
+        }
+    } else if !shared && target != secret.registration {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             format!("this secret is bound to {} and cannot be sent to {target}", secret.registration),
         ));
+    }
+    if mcp_token {
+        secret.fields.retain(|field, _| field == "token");
     }
     if let Some(headers) = model {
         return headers.send(app, http, req, &secret).await;
@@ -129,6 +141,37 @@ async fn proxied(
 
 pub struct ProxyClient<'a>(pub(crate) &'a App);
 impl ProxyClient<'_> {
+    /// Register the exact owner-selected URL independently of editable origin suggestions.
+    pub async fn create_mcp_token(
+        &self,
+        name: &str,
+        endpoint: &reqwest::Url,
+        token: &str,
+    ) -> Result<Uuid, ApiError> {
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host_str().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid MCP endpoint".into()));
+        }
+        let req = PutSecret {
+            kind: SecretKind::ApiToken,
+            name: name.into(),
+            origins: vec![endpoint.origin().ascii_serialization()],
+            fields: BTreeMap::from([("token".into(), token.into())]),
+        };
+        validate(&req)?;
+        let registration = mcp_registration(endpoint.as_str());
+        Ok(self
+            .0
+            .store
+            .create(req.kind, name.trim(), Some(&registration), &hints(&req)?, &req.fields)
+            .await?
+            .id)
+    }
+
     pub async fn create_connection_draft(&self, req: &PutSecret, endpoint: &str) -> Result<Uuid, ApiError> {
         validate(req)?;
         let target = origin_of(endpoint)
@@ -184,6 +227,54 @@ impl ProxyClient<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mcp_registration_cannot_be_retargeted_by_hints_or_shared_https() -> anyhow::Result<()> {
+        use crate::{Sealer, Store, Vault};
+        let vault = Vault(
+            App {
+                store: Store::connect(&unum_test_db::fresh().await?, Sealer::new([3; 32])).await?,
+                http: Default::default(),
+                llm: Default::default(),
+                flows: Default::default(),
+                providers: Default::default(),
+                refreshing: Default::default(),
+                profiles: Default::default(),
+            }
+            .into(),
+        );
+        let proxy = vault.proxy_client();
+        let endpoint = "https://one.test/mcp?tenant=a".parse()?;
+        let secret = proxy.create_mcp_token("test", &endpoint, "fixture").await?;
+        let hints = PutSecret {
+            kind: SecretKind::ApiToken,
+            name: "test".into(),
+            origins: vec!["https://two.test".into()],
+            fields: BTreeMap::new(),
+        };
+        vault.update_hints(secret, &hints, None).await?;
+        assert_eq!(vault.0.store.registration(secret).await?.unwrap(), mcp_registration(endpoint.as_str()));
+        let mut req = ProxyRequest {
+            secret,
+            // Fail before network I/O even if the authorization check regresses.
+            method: "invalid method".into(),
+            url: endpoint.to_string(),
+            headers: BTreeMap::new(),
+            secret_headers: BTreeMap::new(),
+            body: None,
+        };
+        assert_eq!(proxy.proxy_stream(&req).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        for url in [
+            "https://one.test/mcp?tenant=b",
+            "https://one.test/other",
+            "https://two.test/mcp?tenant=a",
+            "http://one.test/mcp?tenant=a",
+        ] {
+            req.url = url.into();
+            assert_eq!(proxy.proxy_mcp_stream(&req).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        }
+        Ok(())
+    }
 
     #[test]
     fn origins_are_normalized() {

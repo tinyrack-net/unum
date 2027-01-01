@@ -7,7 +7,6 @@ use tokio::time::Instant;
 use unum_proto::browser::PageView;
 
 pub const WAIT_DEFAULT: Duration = Duration::from_secs(10);
-pub const WAIT_MAX: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_millis(250);
 /// For the final page view, which the caller gets even without a match.
 const GRACE: Duration = Duration::from_secs(10);
@@ -50,9 +49,8 @@ impl Session {
     /// The current page and whether it matched before `timeout`. Each check
     /// takes the tab briefly, so the live viewer, a user taking control and
     /// closing all proceed in between; the latter two end the wait. Dropping
-    /// the future stops it.
+    /// the future stops it. The caller applies the server wait policy.
     pub async fn wait(&self, page: Target, wanted: WaitFor, timeout: Duration) -> Result<(PageView, bool)> {
-        ensure!(timeout <= WAIT_MAX, "wait at most {} ms", WAIT_MAX.as_millis());
         tokio::select! { biased;
             _ = self.interrupted(page.dialog_revision) => bail!("browser dialog interrupted wait"),
             result = self.wait_page(&page, &wanted, timeout) => result,
@@ -64,10 +62,11 @@ impl Session {
         wanted: &WaitFor,
         timeout: Duration,
     ) -> Result<(PageView, bool)> {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else { bail!("invalid wait duration") };
+        let Some(final_deadline) = deadline.checked_add(GRACE) else { bail!("invalid wait duration") };
         loop {
             let last = Instant::now() >= deadline;
-            let limit = if last { deadline + GRACE } else { deadline };
+            let limit = if last { final_deadline } else { deadline };
             match tokio::time::timeout_at(limit, self.poll(page, wanted, last)).await {
                 Ok(poll) => match poll? {
                     Poll::Done(view, matched) => return Ok((view, matched)),

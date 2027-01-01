@@ -60,6 +60,7 @@ pub enum Answer {
     ApprovedCapsule,
     ApprovedChat,
     ApprovedService,
+    ApprovedTool,
     Denied,
     Chosen(usize),
     Answers(Vec<unum_proto::client::QuestionAnswer>),
@@ -411,7 +412,7 @@ impl Conversations {
         .execute(&db.pool)
         .await?;
         let chats = Self::handle(db, Default::default());
-        // Only ids are buffered. Release the query before writing back on single-connection SQLite.
+        // Buffer only IDs and release the query before writing back.
         for (owner, id) in chats.repository.interrupted().await? {
             chats.scoped(owner.parse()?).get(id.parse()?).await?;
         }
@@ -802,8 +803,8 @@ impl Conversations {
 
     async fn expire_if_current(&self, days: i64) -> Result<u64> {
         let mut tx = self.db.pool.begin().await?;
-        // Recheck under the same row lock as a policy change (SQLite: writer
-        // lock). A stale worker cannot delete after a longer policy commits.
+        // Recheck under the same row lock as a policy change.
+        // A stale worker cannot delete after a longer policy commits.
         let removed = if sqlx::query("UPDATE archive_retention SET days=days WHERE owner_id=$2 AND days=$1")
             .bind(days)
             .bind(self.db.owner.to_string())
@@ -1875,8 +1876,20 @@ impl Conversation {
     }
 
     pub(crate) async fn tool_finished(&self, id: Uuid, call_id: &str, ok: bool, output: String) {
-        let priced = self.priced(Message::tool(call_id, output.clone())).await;
-        self.finish_activity(id, Some(priced), ok, output);
+        self.finish_tool_result(id, call_id, ok, output, None).await;
+    }
+
+    pub(crate) async fn finish_tool_result(
+        &self,
+        id: Uuid,
+        call_id: &str,
+        ok: bool,
+        visible: String,
+        model_only: Option<String>,
+    ) {
+        let content = model_only.unwrap_or_else(|| visible.clone());
+        let priced = self.priced(Message::tool(call_id, content)).await;
+        self.finish_activity(id, Some(priced), ok, visible);
         self.persist_logged().await;
     }
 
@@ -2098,6 +2111,10 @@ impl Conversation {
             (RequestKind::Approval { remember_service: true, .. }, RequestResponse::ApproveService) => {
                 (RequestState::Approved, Answer::ApprovedService)
             }
+            (
+                RequestKind::Approval { subject: Some(_), remember_tool: true, .. },
+                RequestResponse::ApproveTool,
+            ) => (RequestState::Approved, Answer::ApprovedTool),
             (RequestKind::Approval { .. }, RequestResponse::Deny) => (RequestState::Denied, Answer::Denied),
             (RequestKind::Choice { options, .. }, RequestResponse::Choose { option })
                 if option < options.len() =>
@@ -2671,7 +2688,7 @@ mod recovery_tests {
     async fn answer_usage_survives_reload_and_matches_live_delta() -> Result<()> {
         use crate::turn_log::{record_usage, scope};
         use unum_proto::client::UsageCall;
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let mut events = conv.open().events;
         let first =
@@ -2734,7 +2751,7 @@ mod recovery_tests {
     async fn sign_in_registers_the_live_target_not_the_suggestion() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let (vault, _) = Vault::open(dir.path().into(), None, None).await?;
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let conv = chats.create("test", None).await?;
         let page = "https://login.example";
         let request = RequestKind::Credential {
@@ -2771,7 +2788,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn regeneration_reuses_the_original_files_and_validates_before_replacing() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let source = chats.create("test", None).await?;
         let files = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
@@ -2830,7 +2847,12 @@ mod recovery_tests {
             effort: None,
         };
         let mut live = source.open();
-        sqlx::query("CREATE TRIGGER reject_retry BEFORE INSERT ON conversation_entries BEGIN SELECT RAISE(FAIL,'test'); END").execute(&chats.db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject_retry BEFORE INSERT ON conversation_entries
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('test')",
+        )
+        .execute(&chats.db.pool)
+        .await?;
         assert!(chats.regeneration(&source, &req, &files).await?.start(model.clone()).await.is_err());
         assert_eq!(source.open().items.len(), 3);
         assert_eq!(source.active_history().2.len(), 3);
@@ -2838,8 +2860,13 @@ mod recovery_tests {
         assert!(live.events.try_recv().is_err());
         assert_eq!(chats.transcript(source.id, 3, 50).await?.unwrap().items.len(), 3);
         assert_eq!(files.gallery(source.id).await?, vec![a, b.clone()]);
-        sqlx::query("DROP TRIGGER reject_retry").execute(&chats.db.pool).await?;
-        sqlx::query("CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries WHEN NEW.position=0 BEGIN SELECT RAISE(FAIL,'prefix rewritten'); END").execute(&chats.db.pool).await?;
+        sqlx::query("DROP TRIGGER reject_retry ON conversation_entries").execute(&chats.db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER immutable_prefix BEFORE INSERT ON conversation_entries
+             FOR EACH ROW WHEN (NEW.position = 0) EXECUTE FUNCTION public.unum_test_fail('prefix rewritten')",
+        )
+        .execute(&chats.db.pool)
+        .await?;
         chats.regeneration(&source, &req, &files).await?.start(model).await?;
         assert!(
             matches!(live.events.recv().await?, CoreToClient::Opened { id: Some(id), running: true, items, .. } if id == source.id && items.len() == 2)
@@ -2857,7 +2884,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn live_fork_accepts_only_previous_turns_until_completion() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let source = chats.create("test", None).await?;
         let files = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
@@ -2896,7 +2923,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn forks_share_assets_without_transfers_or_access_to_future_files() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let source = chats.create("test", None).await?;
         let files =
@@ -2923,10 +2950,15 @@ mod recovery_tests {
         source.persist().await?;
         let request = serde_json::from_value(json!({"turn":0,"regenerate":false}))?;
         // A failure after the chat insert rolls back both the chat and its grants.
-        sqlx::query("CREATE TRIGGER reject_link BEFORE INSERT ON conversation_files BEGIN SELECT RAISE(ABORT,'reject link'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject_link BEFORE INSERT ON conversation_files
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('reject link')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(chats.branch(&source, &request, &files).await.is_err());
         assert_eq!(chats.list().await?.len(), 2);
-        sqlx::query("DROP TRIGGER reject_link").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject_link ON conversation_files").execute(&db.pool).await?;
         let before = serde_json::to_value(files.timeline().await?)?;
         let copy = chats.branch(&source, &request, &files).await?;
         let child = chats.branch(&copy, &request, &files).await?;
@@ -2960,7 +2992,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn attachment_batch_is_atomic_and_ordered() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let store =
             crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
@@ -2974,11 +3006,16 @@ mod recovery_tests {
         assert!(conv.open().items.is_empty());
         assert!(live.events.try_recv().is_err());
         let files = [b, a];
-        sqlx::query("CREATE TRIGGER reject_order BEFORE INSERT ON conversation_attachment_order BEGIN SELECT RAISE(ABORT,'reject order'); END").execute(&db.pool).await?;
+        sqlx::query(
+            "CREATE TRIGGER reject_order BEFORE INSERT ON conversation_attachment_order
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('reject order')",
+        )
+        .execute(&db.pool)
+        .await?;
         assert!(conv.show_attachments(&files).await.is_err());
         assert!(store.list(conv.id).await?.is_empty());
         assert!(conv.open().items.is_empty());
-        sqlx::query("DROP TRIGGER reject_order").execute(&db.pool).await?;
+        sqlx::query("DROP TRIGGER reject_order ON conversation_attachment_order").execute(&db.pool).await?;
         conv.show_attachments(&files).await?;
         assert_eq!(store.gallery(conv.id).await?, files);
         let restored = Conversations::load(db).await?.get(conv.id).await?.unwrap().open();
@@ -2994,7 +3031,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn streaming_snapshot_reconciles_once_before_done() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let route = TurnModel {
             agent_id: None,
@@ -3034,7 +3071,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn checkpoint_and_meter_are_durable_together() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?;
@@ -3063,7 +3100,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn checkpoint_replacement_is_not_published_on_cancellation_or_write_failure() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let conv = Conversations::load(db.clone()).await?.create("test", None).await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?;
@@ -3104,7 +3141,7 @@ mod recovery_tests {
         assert_eq!(snapshot(&conv), before);
         sqlx::query(
             "CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON conversations
-             BEGIN SELECT RAISE(ABORT, 'checkpoint rejected'); END",
+             FOR EACH ROW EXECUTE FUNCTION public.unum_test_fail('checkpoint rejected')",
         )
         .execute(&db.pool)
         .await?;
@@ -3120,7 +3157,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn captures_follow_tool_batch_and_do_not_create_owner_turns() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let conv = chats.create("test", None).await?;
         let store = crate::attachments::Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
@@ -3187,8 +3224,10 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn only_committed_tool_results_advance_history() -> Result<()> {
-        let conv =
-            Conversations::load(Db::connect("sqlite::memory:").await?).await?.create("test", None).await?;
+        let conv = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?)
+            .await?
+            .create("test", None)
+            .await?;
         let llm = LlmClient::new(String::new(), None, "test".into());
         let manager = crate::context::Manager::new(&llm, "system", &[])?;
         manager.prepare(&conv, None, false).await?;
@@ -3206,7 +3245,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn restart_preserves_results_but_blocks_uncertain_calls() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let route = TurnModel {
             agent_id: None,
             provider: Uuid::nil(),
@@ -3276,7 +3315,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn main_conversation_is_permanent_and_owner_scoped() -> Result<()> {
-        let db = Db::connect_until("sqlite::memory:", 51).await?;
+        let db = Db::connect_until(&unum_test_db::fresh().await?, 51).await?;
         let ordinary = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO conversations(id,owner_id,title,created_at,updated_at) VALUES($1,$2,'Unum',1,1)",
@@ -3320,7 +3359,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn archive_windows_are_exclusive_and_never_read_restored_chats() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("many turns", None).await?;
         for _ in 0..3 {
             send(&c).await?;
@@ -3340,7 +3379,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn archive_retires_handles_and_restores_history_after_restart() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let old = chats.create("title", None).await?;
         let id = old.id;
@@ -3379,7 +3418,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn archive_and_turn_admission_are_exclusive() -> Result<()> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let scheduled = chats.create_run("task", None, true).await?;
         assert!(chats.archive(scheduled.id).await.is_err());
         let c = chats.create("chat", None).await?;
@@ -3390,7 +3429,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn archive_cleanup_is_scoped_and_keeps_attachments() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let project = Uuid::new_v4();
         seed_project(&db, project).await?;
@@ -3416,7 +3455,7 @@ mod archive_tests {
 
     #[tokio::test]
     async fn retention_rolls_back_and_worker_rechecks_policy() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let chats = Conversations::load(db.clone()).await?;
         let active = chats.create("active", None).await?.id;
         for _ in 0..2 {

@@ -1,3 +1,4 @@
+import 'package:unum_app/src/demo/demo_panel.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/pages/login_page.dart';
@@ -83,19 +84,19 @@ void main() {
   });
 
   testWidgets('system Back returns to password without losing setup input', (t) async {
+    final demo = Scenario.find('auth.setup')!.create();
+    addTearDown(demo.dispose);
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
-        home: SetupPage(
-          config: config,
-          status: status(false),
-          localCode: 'test',
-          onDone: (_) => fail('unexpected setup'),
-        ),
+        home: SetupPage(config: demo.config!, status: status(false), onDone: (_) => fail('unexpected setup')),
       ),
     );
     final inputs = find.byType(EditableText);
+    await t.enterText(inputs.first, 'test');
+    await t.tap(find.text('Continue'));
+    await t.pumpAndSettle();
     await t.enterText(inputs.first, 'test@example.test');
     for (final input in [inputs.at(1), inputs.last]) {
       await t.enterText(input, 'test-only');
@@ -108,41 +109,27 @@ void main() {
     expect(t.widget<EditableText>(inputs.at(1)).controller.text, 'test-only');
   });
 
-  testWidgets('local and remote server submission exclude each other before rebuild', (t) async {
-    int starts = 0, connects = 0;
+  testWidgets('duplicate server submission is blocked before rebuild', (t) async {
+    var connects = 0;
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: appDelegates,
         theme: TinyrackTheme.light(),
         home: ConnectPage(
-          onLocal: () async {
-            starts++;
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          },
           onConnect: (_, _) async {
             connects++;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
           },
         ),
       ),
     );
-    await t.pumpAndSettle();
-    final l = t.element(find.byType(ConnectPage)).l10n;
-    VoidCallback action(String name) => t
-        .widget<TRNavigationRow>(find.ancestor(of: find.text(name), matching: find.byType(TRNavigationRow)))
-        .onPressed!;
-    final local = action(l.desktopStart);
-    final remote = action(l.connectExisting);
-    local();
-    local();
-    remote();
-    await t.pump(const Duration(milliseconds: 130));
-    await t.pumpAndSettle();
-    expect((starts, connects), (1, 0));
-    remote();
-    await t.pumpAndSettle();
     await t.enterText(find.byType(EditableText), 'example.test');
     await t.pumpAndSettle();
-    await t.tap(find.text(l.authConnect).last);
+    final l = t.element(find.byType(ConnectPage)).l10n;
+    final submit = t.widget<TRButton>(find.widgetWithText(TRButton, l.authConnect)).onPressed!;
+    submit();
+    submit();
+    await t.pump(const Duration(milliseconds: 130));
     await t.pumpAndSettle();
     expect(connects, 1);
   });
@@ -187,6 +174,8 @@ void main() {
   for (final mode in ['mixed', 'oidc']) {
     testWidgets('first $mode admin needs OIDC and code, not a local signup', (tester) async {
       final initial = status(false, mode);
+      final demo = Scenario.find('auth.setup')!.create();
+      addTearDown(demo.dispose);
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: appDelegates,
@@ -207,14 +196,16 @@ void main() {
           localizationsDelegates: appDelegates,
           theme: TinyrackTheme.light(),
           home: SetupPage(
-            config: config,
+            config: demo.config!,
             status: initial,
             setupTicket: 'mock',
-            localCode: 'mock',
             onDone: (_) => fail('unexpected setup'),
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText), 'mock');
+      await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(find.text('Set up later'), findsOneWidget);
       // The provider search is the only input.

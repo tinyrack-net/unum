@@ -124,6 +124,10 @@ fn declarations_are_strict() {
     let ok =
         check(json!(["browser_open"]), browser(json!(["https://www.example.com", "https://a.test:444"])));
     assert_eq!(ok.unwrap().unwrap().browser.unwrap().profile, "work");
+    assert!(
+        check(json!([]), browser(json!((0..9).map(|i| format!("https://a{i}.test")).collect::<Vec<_>>())))
+            .is_ok()
+    );
     for (calls, refresh) in [
         (json!([]), json!({"tool":"missing"})),
         (json!([]), json!({"tool":"collect","args":{"n":"x"}})),
@@ -142,7 +146,6 @@ fn declarations_are_strict() {
         (json!(["request_credential"]), minimal()),
         (json!([]), browser(json!([]))),
         (json!([]), browser(json!(["https://a.test", "https://a.test"]))),
-        (json!([]), browser(json!((0..9).map(|i| format!("https://a{i}.test")).collect::<Vec<_>>()))),
         // As in tool arguments: the ID is required and a name is never one.
         (json!([]), json!({"tool":"collect","browser":{"origins":["https://a.test"]}})),
         (json!([]), json!({"tool":"collect","browser":{"profile":"Browser","origins":["https://a.test"]}})),
@@ -217,6 +220,14 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
     assert_eq!(request.fetch[0].url, "https://api.example.com/");
     assert_eq!((request.profile, request.profile_name.as_deref()), (Some(profile), Some("Browser")));
     let original = r.refresh_approval("site", 1).await?;
+    let fault = unum_proto::runtime::RuntimeFault {
+        code: "STORAGE_FULL".into(),
+        limit: Some(262144),
+        actual: None,
+        unit: Some("bytes".into()),
+    };
+    let public = explain(&original, &fault.into());
+    assert_eq!(public.message, Some("The capsule has reached its storage limit."));
     r.manage("capsule_write", &write("g.js", "export default ()=>2".into())).await?;
     assert_ne!(original.digest, r.refresh_approval("site", 1).await?.digest);
     {
@@ -239,7 +250,7 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
 #[tokio::test]
 async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()> {
     // Point REFRESH_TEST_DB at an empty disposable PostgreSQL database to cover it too.
-    let database = std::env::var("REFRESH_TEST_DB").unwrap_or("sqlite::memory:".into());
+    let database = std::env::var("REFRESH_TEST_DB").unwrap_or(unum_test_db::fresh().await?);
     let test = TestApp::open(&database, None).await?;
     let app = &test.app;
 
@@ -272,6 +283,8 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     assert!(!failed.message.unwrap().contains("secret"));
     // As after a restart: nothing in memory, the interval still holds.
     let fresh = Resources {
+        deliveries: Default::default(),
+        control: app.runtime.control.clone(),
         store: app.runtime.store.clone(),
         db: app.runtime.db.clone(),
         refreshes: Default::default(),
@@ -523,16 +536,17 @@ async fn views_survive_a_refresh_and_their_writes_are_never_overwritten() -> Res
 #[tokio::test]
 async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
     // The browser is unreachable: getting past the wait shows as another failure.
-    let test = TestApp::open("sqlite::memory:", Some("http://127.0.0.1:9".into())).await?;
+    let test =
+        Box::pin(TestApp::open(&unum_test_db::fresh().await?, Some("http://127.0.0.1:9".into()))).await?;
     let app = &test.app;
     let (first, work) = (first_profile(app).await, add_profile(app, "Work").await);
     let refresh = json!({"tool":"collect","browser":{"profile":first,"origins":["https://a.test"]}});
     let body = "await tools.call('browser_open',{profile:'work',url:'https://a.test/'})";
-    granted(app, "site", body, json!(["browser_open"]), refresh).await?;
+    Box::pin(granted(app, "site", body, json!(["browser_open"]), refresh)).await?;
     let other = app.browsers.hold_close(work);
     for (saved, expected) in [(true, "The refresh failed."), (false, "could not be saved")] {
         let done = app.browsers.hold_close(first);
-        start(app, "site", 2, true).await?;
+        Box::pin(start(app, "site", 2, true)).await?;
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(status(app, "site", 2).await?.state, RefreshState::Running);
         done(saved);
@@ -542,7 +556,7 @@ async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
     }
     // The wait itself can be cancelled.
     let done = app.browsers.hold_close(first);
-    start(app, "site", 2, true).await?;
+    Box::pin(start(app, "site", 2, true)).await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let begun = std::time::Instant::now();
     cancel(app, "site", 2).await?;
@@ -709,7 +723,7 @@ async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
 
 #[tokio::test]
 async fn deleting_the_profile_stops_a_running_refresh() -> Result<()> {
-    // Cancellation may replace the only SQLite connection; keep the schema across reconnects.
+    // Cancellation may replace a connection; keep the schema across reconnects.
     let test = TestApp::on_disk(None).await?;
     let (app, r) = (&test.app, &test.app.runtime);
     let work = add_profile(app, "Work").await;
@@ -828,13 +842,12 @@ async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Re
         "inner",
         &r.snapshot("inner").await?.generation,
         &BTreeMap::from([("n".into(), json!(5))]),
-        None,
         true,
     )?;
     a.blocker_interrupted();
     a.set_pending_blockers(tab, false);
     assert!(a.tool("browser_resolve").is_err());
-    assert!(a.stage("outer", "", &BTreeMap::new(), None, true).is_err());
+    assert!(a.stage("outer", "", &BTreeMap::new(), true).is_err());
     let conv = app.conversations.unattended_draft();
     let deps = crate::api::turn_deps(app, &conv, LlmClient::unconfigured(), None).await?;
     assert!(a.commit(&deps.turn(&conv)).await.is_err());
@@ -845,5 +858,176 @@ async fn nested_resolution_needs_outer_consent_and_interrupts_all_writes() -> Re
     fresh.set_pending_blockers(Uuid::new_v4(), false);
     assert!(fresh.check_blockers().await.is_err());
     assert!(fresh.check_dialogs().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_fetch_recovers_one_bad_feed_and_commits_remaining_results() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let root = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let mut paths = vec![];
+        for _ in 0..3 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = vec![];
+            while !data.ends_with(b"\r\n\r\n") {
+                data.push(socket.read_u8().await.unwrap());
+            }
+            let path = std::str::from_utf8(&data).unwrap().split_whitespace().nth(1).unwrap();
+            paths.push(path.to_string());
+            if path != "/bad" {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1")
+                    .await
+                    .unwrap();
+            }
+        }
+        paths
+    });
+    let mut files = files("", json!([]), minimal());
+    let mut spec: Value = serde_json::from_str(&files["capsule.json"])?;
+    spec["tools"]["collect"]["fetch"] = json!([{"url":format!("{root}/"),"methods":["GET"]}]);
+    files.insert("capsule.json".into(), spec.to_string());
+    files.insert(
+        "collect.js".into(),
+        r#"export default async (_,ctx)=>{
+        const rows=[];
+        for(const path of ['first','bad','last']){
+          try {rows.push(await (await ctx.fetch('ROOT/'+path)).json());}
+          catch(e){rows.push(e.code);}
+        }
+        await ctx.storage.set('rows',rows);return rows;
+    }"#
+        .replace("ROOT", &root),
+    );
+    app.runtime.put_pod(source("feeds", files), false).await?;
+    allow(app, "feeds", None).await?;
+    app.runtime.set_pod_permission("feeds", permission(1, Some(true)), &Policy::default()).await?;
+    start(app, "feeds", 2, false).await?;
+    let done = finished(app, "feeds", 2).await;
+    assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
+    assert_eq!(app.runtime.snapshot("feeds").await?.storage["rows"], json!([1, "FETCH_TRANSPORT", 1]));
+    assert_eq!(tokio::time::timeout(Duration::from_secs(3), server).await??, ["/first", "/bad", "/last"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_plain_get_streams_large_feeds_and_commits_after_interrupted_body() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let root = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let large = format!(r#"{{"data":"{}end"}}"#, "x".repeat(2 * 1024 * 1024));
+        for (path, body) in [("large", large.as_str()), ("broken", "1"), ("next", "42")] {
+            let (mut socket, _) = listener.accept().await?;
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert_eq!(lines.next_line().await?.unwrap(), format!("GET /{path} HTTP/1.1"));
+            while !lines.next_line().await?.unwrap().is_empty() {}
+            // A valid JSON prefix must not pass as a complete response on early EOF.
+            let len = body.len() + usize::from(path == "broken");
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+            socket.write_all(head.as_bytes()).await?;
+            socket.write_all(body.as_bytes()).await?;
+            socket.shutdown().await?;
+        }
+        Ok::<_, std::io::Error>(())
+    });
+
+    let mut files = files("", json!([]), minimal());
+    let mut spec: Value = serde_json::from_str(&files["capsule.json"])?;
+    spec["tools"]["collect"]["fetch"] = json!([{"url":format!("{root}/"),"methods":["GET"]}]);
+    files.insert("capsule.json".into(), spec.to_string());
+    files.insert(
+        "collect.js".into(),
+        r#"export default async (_, ctx) => {
+          const response = await ctx.fetch('ROOT/large');
+          if (!(response.body instanceof ReadableStream)) throw Error('expected a stream');
+          const copy = response.clone();
+          const text = await response.text();
+          const {data} = await copy.json();
+          const rows = [text === JSON.stringify({data}), data === 'x'.repeat(2 * 1024 * 1024) + 'end'];
+          const broken = await ctx.fetch('ROOT/broken');
+          try { rows.push(await broken.json()); }
+          catch (e) { rows.push(e.code); }
+          rows.push(await (await ctx.fetch('ROOT/next')).json());
+          await ctx.storage.set('rows', rows);
+          return rows;
+        }"#
+        .replace("ROOT", &root),
+    );
+    let id = "large-feeds";
+    app.runtime.put_pod(source(id, files), false).await?;
+    allow(app, id, None).await?;
+    app.runtime.set_pod_permission(id, permission(1, Some(true)), &Policy::default()).await?;
+    start(app, id, 2, false).await?;
+    let done = finished(app, id, 2).await;
+    assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
+    tokio::time::timeout(Duration::from_secs(3), server).await???;
+    assert_eq!(
+        app.runtime.snapshot(id).await?.storage["rows"],
+        json!([true, true, "FETCH_READ_INTERRUPTED", 42])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bridge_stream_large_post_is_committed_once_and_bound_to_session() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let test = TestApp::new().await?;
+    let app = &test.app;
+    let mut parts = files("", json!([]), NO_BROWSER);
+    parts.insert("server.js".into(),r#"export default {async fetch(req,e){
+        await e.storage.set('n',(await e.storage.get('n')??0)+1);
+        return new Response(new Uint8Array(10*1024*1024+1).fill(255),{headers:{'content-type':'application/octet-stream'}});
+    }}"#.into());
+    app.runtime.put_pod(source("bridge", parts), false).await?;
+    let (_, token) = test.root.store.create_session("bridge", None).await?;
+    let (_, other) = test.root.store.create_session("other", None).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/api/capsules/bridge/browser", listener.local_addr()?);
+    let router = crate::api::router(test.root.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let input =
+        json!({"revision":1,"generation":0,"stream":true,"request":{"method":"POST","path":"/api/blob"}});
+    let head = http
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&input)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(head["generation"], 1, "{head}");
+    assert_eq!(head["response"]["body"], "");
+    let stream = head["stream"].as_str().context("missing stream")?;
+    let pull = |part: u64| {
+        http.post(format!("{url}/stream"))
+            .json(&json!({"revision":1,"part":part,"cancel":false,"stream":stream}))
+    };
+    assert_eq!(pull(0).bearer_auth(&other).send().await?.status(), 409);
+    let mut count = 0;
+    let mut part = 0;
+    loop {
+        let value = pull(part).bearer_auth(&token).send().await?.error_for_status()?.json::<Value>().await?;
+        if value["done"] == true {
+            break;
+        }
+        let bytes = STANDARD.decode(value["chunk"].as_str().unwrap())?;
+        assert!(bytes.iter().all(|b| *b == 255));
+        count += bytes.len();
+        part += 1;
+    }
+    assert_eq!(count, 10 * 1024 * 1024 + 1);
+    assert_eq!(pull(part).bearer_auth(&token).send().await?.status(), 409);
+    assert_eq!(app.runtime.snapshot("bridge").await?.storage["n"], 1);
+    server.abort();
     Ok(())
 }

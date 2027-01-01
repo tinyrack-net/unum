@@ -94,7 +94,7 @@ mod tests {
     use unum_proto::subagents::{Status, Task};
 
     async fn setup() -> Result<(Arc<Conversation>, Uuid)> {
-        let chats = Conversations::load(Db::connect("sqlite::memory:").await?).await?;
+        let chats = Conversations::load(Db::connect(&unum_test_db::fresh().await?).await?).await?;
         let c = chats.create("parent", None).await?;
         let model = TurnModel {
             agent_id: None,

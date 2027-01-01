@@ -117,8 +117,8 @@ fn format(file: &Attachment) -> &'static str {
 }
 
 // Expiry follows the latest send across *all* chats, never the visible page.
-// Keep the order and seek predicate on each side of UNION ALL. Joining the
-// file_transfers view first forces SQLite to sort the owner's entire history.
+// Keep the order and seek predicate on each side of UNION ALL. Avoid sorting
+// the entire transfer history before applying the seek predicate.
 const ORIGINALS: &str =
     "SELECT a.*,a.id AS transfer_id,a.conversation_id AS transfer_chat,a.origin AS direction,
     a.created_at AS sent_at,c.title AS chat_title,
@@ -220,7 +220,7 @@ impl Attachments {
         if let Some(c) = &after {
             rows = rows.bind(c.sent).bind(c.id.to_string());
         }
-        // SQLite lower() is ASCII-only. Stream metadata for exact Unicode results;
+        // Stream metadata for exact Unicode results;
         // count only on the first filtered page, never collect the filtered set.
         let mut rows = rows.fetch(&self.db.pool);
         let mut more = false;
@@ -370,7 +370,7 @@ mod tests {
 
     #[tokio::test]
     async fn tied_transfers_and_transcript_slots_seek_independently() -> Result<()> {
-        let db = Db::connect("sqlite::memory:").await?;
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let files = Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
         let chat = crate::chat::Conversations::load(db.clone()).await?.create("Été 100%_", None).await?.id;
         let a = files.deliver(chat, "a.txt", vec![65]).await?;

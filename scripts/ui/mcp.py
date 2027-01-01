@@ -120,7 +120,10 @@ async def main():
                 await shot(page, f'local-mcp-{width}-{scheme}')
         await page.set_viewport_size({'width':1280,'height':900})
         await sem(page).get_by_role('button', name=re.compile(r'^fixture')).first.click()
-        check(await wait(page, 'runs an older Unum', 5) and await has(page, 'local_echo'),
+        legacy = await wait(page, 'runs an older Unum', 5)
+        tools = sem(page).get_by_role('button', name=re.compile(r'^Tools [1-9]\d* tools?$'))
+        await tools.click(timeout=5000)
+        check(legacy and await wait(page, r'Tools \(1\)', 5) and await has(page, 'local_echo'),
               'an older envd explains why it cannot be edited')
         await settings()
 
@@ -133,7 +136,7 @@ async def main():
             await expect(choice("Runs on")).to_have_accessible_name(re.compile("Internet"))
             # Typing an address keeps "Internet" and suggests a name; a typed name wins.
             await fill(page, 0, url)
-            address = sem(page).get_by_role("textbox", name=re.compile("^Server URL"))
+            address = sem(page).get_by_role("textbox", name=re.compile("^Command, URL or JSON"))
             await address.click()
             await expect(address).to_have_value(url)
             await expect(choice("Runs on")).to_have_accessible_name(re.compile("Internet"))
@@ -149,20 +152,26 @@ async def main():
         token_box = sem(page).get_by_role("textbox", name=re.compile("^Token"))
         # Flutter attaches the editable input on focus; filling before then can
         # leave the controller empty even though the semantics input changed.
-        await token_box.focus()
+        await token_box.click()
+        await expect(token_box).to_be_focused()
+        # Focus is visible to the DOM before Flutter finishes synchronizing
+        # its controller. Wait for the initial frame and its writeback first.
+        await token_box.evaluate('el => new Promise(resolve => requestAnimationFrame('
+                                 '() => requestAnimationFrame(() => resolve())))')
         await expect(token_box).to_be_focused()
         await page.keyboard.type("test-token-123", delay=30)
         await expect(token_box).to_have_value("test-token-123")
         await shot(page, "01-add-token")
         await sem(page).get_by_role("button", name="Add", exact=True).click()
-        connected = await wait(page, r"Tools \([1-9]\d*\)", 15)
+        await tools.wait_for(timeout=5000)
+        connected = await tools.is_visible()
         check(connected, "token server connected with its tools")
 
         # Scope to the service, not the Permissions navigation button or its helper copy.
-        service = sem(page).get_by_role('group').filter(has=page.get_by_role('heading', name=re.compile(r'^Tools \(')))
+        service = sem(page).get_by_role('group').filter(has=page.get_by_role('button', name=re.compile(r'^Tools [1-9]')))
         permissions = service.get_by_role('button', name=re.compile(r'^Permissions\b'))
         await permissions.click(timeout=8000)
-        check(await wait(page, 'Service permission', 4), 'permissions are attached to the connected service')
+        check(await wait(page, 'Includes new tools from this service', 4), 'permissions are attached to the connected service')
         await shot(page, '01b-service-permissions')
 
         # OAuth server (the default): sign-in opens in a popup.
@@ -174,7 +183,7 @@ async def main():
         await popup.wait_for_load_state()
         popup_text = "" if popup.is_closed() else await popup.content()
         check("is connected" in popup_text or popup.is_closed(), "the sign-in popup finishes")
-        check(await wait(page, r"Accounts", 5) and await wait(page, r"Tools \([1-9]\d*\)", 30), "oauth server connected")
+        check(await wait(page, r"Accounts", 5) and await wait(page, r'Tools [1-9]\d* tools?', 30), "oauth server connected")
         await settings()
         await shot(page, "02-servers")
         servers = c.get(f"{BASE}/api/mcp", headers=h).json()

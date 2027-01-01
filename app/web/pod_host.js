@@ -41,6 +41,50 @@
           settle = resolve;
           port.postMessage('refresh');
         });
+      const streams = new Map();
+      function responseBody(seq, entry) {
+        let part = 0, waiting, reading, controller, cancelled = false;
+        const finish = () => {
+          streams.delete(seq);
+          entry.cleanup();
+        };
+        const send = operation => new Promise((resolve, reject) => {
+          waiting = {resolve, reject};
+          port.postMessage(JSON.stringify([seq, operation, part++]));
+        });
+        // A cancel racing a read must wait for that part's terminal flag.
+        // Never forward the caller's reason or signal across the channel.
+        const cancel = async () => {
+          cancelled = true;
+          entry.cleanup();
+          if (reading) await reading;
+          if (streams.has(seq)) await send('cancel');
+        };
+        const body = new ReadableStream({
+          start(c) { controller = c; },
+          pull() {
+            reading = send('pull');
+            return reading;
+          },
+          cancel,
+        }, {highWaterMark:0});
+        streams.set(seq, (done, bytes) => {
+          const {resolve, reject} = waiting;
+          waiting = null;
+          if (done !== false) finish();
+          if (done === null) return reject(new TypeError('Capsule stream failed'));
+          if (!cancelled) {
+            if (bytes.length) controller.enqueue(bytes);
+            if (done) controller.close();
+          }
+          resolve();
+        });
+        entry.abort = reason => {
+          controller.error(reason);
+          cancel().catch(() => {});
+        };
+        return body;
+      }
       port.onmessage = ({data}) => {
         if (!Array.isArray(data)) {
           if (data.requested) {
@@ -52,31 +96,53 @@
           }
           return;
         }
-        const [seq, status, type, text] = data;
+        if (data.length === 3) {
+          const [seq, done, bytes] = data;
+          return streams.get(seq)?.(done, bytes);
+        }
+        const [seq, status, type, text, streamed] = data;
         const entry = pending.get(seq);
         if (!entry) return;
         pending.delete(seq);
+        if (!streamed) entry.cleanup();
         try {
-          entry.resolve(new Response([204, 205, 304].includes(status) ? null : text,
-            {status, headers:{'Content-Type':type}}));
-        } catch (error) { entry.reject(error); }
+          const body = streamed ? responseBody(seq, entry) : [204, 205, 304].includes(status) ? null : text;
+          if (entry.aborted) return entry.abort?.();
+          entry.resolve(new Response(body, {status, headers:{'Content-Type':type}}));
+        } catch (error) {
+          entry.abort?.(error);
+          entry.reject(error);
+        }
       };
       // A convenience API only. Validation and authorization happen outside this realm.
       const request = async (path, init = {}) => {
         const external = online && typeof path === 'string' && (path.startsWith('https://') || path.startsWith('http://'));
         if (typeof path !== 'string' || (!external && !path.startsWith('/api/')) || pending.size >= 8)
           throw new TypeError('Capsule request not permitted');
-        if (external && (Object.keys(init).some(k => k !== 'method') || (init.method ?? 'GET') !== 'GET'))
+        if (external && (Object.keys(init).some(k => k !== 'method' && k !== 'signal') || (init.method ?? 'GET') !== 'GET'))
           throw new TypeError('Only HTTP(S) GET is supported');
+        if (external) {
+          const url = new URL(path);
+          if (url.username || url.password) throw new TypeError('URL credentials not permitted');
+        }
         const method = String(init.method || 'GET').toUpperCase();
         const type = new Headers(init.headers).get('content-type')?.split(';')[0] ?? null;
         const body = init.body ?? null;
         const seq = id + 1;
         const packet = JSON.stringify([seq, method, path, body, type]);
         if (packet.length > 70000) throw new TypeError('Capsule request too large');
-        id = seq;
+        const signal = init.signal;
+        if (signal?.aborted) throw signal.reason;
         return new Promise((resolve, reject) => {
-          pending.set(seq, {resolve, reject});
+          const abort = () => {
+            entry.aborted = true;
+            reject(signal.reason);
+            entry.abort?.(signal.reason);
+          };
+          const entry = {resolve, reject, cleanup:() => signal?.removeEventListener('abort', abort)};
+          signal?.addEventListener('abort', abort, {once:true});
+          id = seq;
+          pending.set(seq, entry);
           port.postMessage(packet);
         });
       };
@@ -127,7 +193,7 @@
       window.unum = Object.freeze({refresh, on, call, browser:Object.freeze({signIn})});
       // Only the native capture shell installs an in-frame observer. Its
       // report is untrusted data; it never receives a native binding.
-      const report = inspect?.(event.data.actions, () => pending.size);
+      const report = inspect?.(event.data.actions, () => pending.size + streams.size);
       const ready = async () => {
         if (event.data.capture !== true) return;
         if (!report) return port.postMessage(null);
@@ -202,6 +268,20 @@
     });
   }
 
+  function decodePart(reply, operation) {
+    const result = JSON.parse(reply);
+    if (!Array.isArray(result) || result.length !== 2) throw new TypeError();
+    const [done, chunk] = result;
+    if (typeof done !== 'boolean' || typeof chunk !== 'string' || (!done && !chunk) ||
+        (operation === 'cancel' && (!done || chunk))) throw new TypeError();
+    // atob alone accepts truncated padding and whitespace.
+    const binary = atob(chunk);
+    if (btoa(binary) !== chunk) throw new TypeError();
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return [done, bytes];
+  }
+
   // hooks: loaded() once the page's scripts ran, refresh() resolving to a
   // status as JSON. Omitted by captures, which never refresh.
   window.unumMountPod = (frame, bundle, invoke, stopped, captureReady, inspect, hooks) => {
@@ -215,6 +295,7 @@
     let active = true, loaded = false, queued = 0, last = 0;
     let start = performance.now(), calls = 0, chain = Promise.resolve();
     let announced = false, refreshing = false;
+    const streams = new Map();
     function status(text) {
       const {state, finishedAt = null, message = null, error, signIn} = JSON.parse(text);
       const result = {state, finishedAt, message};
@@ -226,6 +307,7 @@
     }
     function dispose() {
       active = false;
+      streams.clear();
       frame.onload = null;
       port1.close();
       port2.close();
@@ -248,12 +330,11 @@
     port1.onmessageerror = stop;
     port1.onmessage = ({data}) => {
       if (inspect && active && typeof data?.diagnostics === 'string') {
-        if (queued || data.diagnostics.length > 65536) return stop();
+        if (queued || streams.size || data.diagnostics.length > 65536) return stop();
         return captureReady(data.diagnostics);
       }
       if (capture && active && data === null) return captureReady();
-      if (performance.now() - start > 10000) { calls = 0; start = performance.now(); }
-      if (!active || typeof data !== 'string' || data.length > 70000 || ++calls > 60) return stop();
+      if (!active || typeof data !== 'string' || data.length > 70000) return stop();
       // Not queued behind page requests: a backend read may take minutes.
       if (data === 'loaded') {
         if (announced) return stop();
@@ -270,19 +351,59 @@
         }).catch(stop);
         return;
       }
-      if (++queued > 8) return stop();
+      let packet;
+      try { packet = JSON.parse(data); } catch { return stop(); }
+      if (!Array.isArray(packet)) return stop();
+      // Reserve synchronously, before the shared native invoke queue. A
+      // duplicate part must not become valid while waiting behind a pull.
+      if (packet.length === 3) {
+        const [seq, operation, part] = packet;
+        const stream = streams.get(seq);
+        if (!stream || stream.busy || part !== stream.next || !['pull','cancel'].includes(operation)) return stop();
+        stream.busy = true;
+        chain = chain.then(async () => {
+          if (!active || !frame.isConnected) return stop();
+          const reply = await invoke(JSON.stringify([seq, operation, part]));
+          if (!active || !frame.isConnected) return stop();
+          let done, bytes;
+          try {
+            [done, bytes] = decodePart(reply, operation);
+          } catch {
+            // Malformed/truncated replies are errors, never a successful EOF.
+            streams.delete(seq);
+            port1.postMessage([seq, null, null]);
+            return;
+          }
+          if (done) streams.delete(seq);
+          else { stream.next++; stream.busy = false; }
+          port1.postMessage([seq, done, bytes], [bytes.buffer]);
+        }).catch(stop);
+        return;
+      }
+      if (performance.now() - start > 10000) { calls = 0; start = performance.now(); }
+      if (packet.length !== 5 || ++calls > 60 || ++queued > 8) return stop();
       chain = chain.then(async () => {
         if (!active || !frame.isConnected) return stop();
-        const packet = JSON.parse(data);
-        if (!Array.isArray(packet) || packet.length !== 5) return stop();
         const [seq,method,path,body,type] = packet;
         const external = online && method === 'GET' && typeof path === 'string' && (path.startsWith('https://') || path.startsWith('http://')) && body === null && type === null;
         if (seq !== ++last || !['GET','POST'].includes(method) || typeof path !== 'string' ||
             (capture && path.startsWith('/api/__unum/')) ||
             (!external && !path.startsWith('/api/')) || path.length > 2048 || (body !== null && typeof body !== 'string') ||
             ![null,'application/json','text/plain'].includes(type)) return stop();
+        if (external) {
+          const url = new URL(path);
+          if (url.username || url.password) return stop();
+        }
         const result = JSON.parse(await invoke(data));
-        if (active && frame.isConnected) port1.postMessage([seq, ...result]);
+        if (!active || !frame.isConnected) return stop();
+        if (!Array.isArray(result) || (result.length !== 3 &&
+            !(result.length === 4 && typeof result[3] === 'boolean'))) return stop();
+        const [code, mime, text, streamed] = result;
+        if (streamed) {
+          if (text !== '' || [204, 205, 304].includes(code)) return stop();
+          streams.set(seq, {next:0, busy:false});
+        }
+        port1.postMessage([seq, code, mime, text, streamed]);
         queued--;
       }).catch(stop);
     };

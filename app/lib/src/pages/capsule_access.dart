@@ -108,44 +108,53 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
     final l = context.l10n;
     final presentation = TRSelectPresentation.adaptive(context);
     final labels = {
+      CapsuleDecision.inherit: l.capsuleAccessInheritGlobal,
       CapsuleDecision.allow: l.permAllow,
       CapsuleDecision.ask: l.permAsk,
       CapsuleDecision.deny: l.permDeny,
     };
-    Widget decisions(String group, Map<String, CapsuleDecision> rules) => Section(
-      title: group,
-      trailing: rules.length < 2
-          ? null
-          : TRMenu(
-              key: ValueKey('all:$group'),
-              trigger: Text(l.capsuleAccessApplyAll),
-              menuChildren: [
-                for (final entry in labels.entries)
-                  TRMenuItem(
-                    onPressed: () {
-                      if (editable) setState(() => rules.updateAll((_, _) => entry.key));
-                    },
-                    child: Text(entry.value),
-                  ),
-              ],
-            ),
-      child: TRSettingsForm(
-        children: [
-          for (final scope in rules.keys)
-            TRSelect<CapsuleDecision>.controlled(
-              key: ValueKey('$group:$scope'),
-              label: scope,
-              inlineValue: true,
-              presentation: presentation,
-              value: rules[scope],
-              items: [for (final entry in labels.entries) TRSelectItem(value: entry.key, label: entry.value)],
-              onValueChange: (value) {
-                if (value != null && editable) setState(() => rules[scope] = value);
-              },
-            ),
-        ],
-      ),
-    );
+    Widget decisions(String group, Map<String, CapsuleDecision> rules) {
+      final inherited = rules.values.where((value) => value == CapsuleDecision.inherit).length;
+      return Section(
+        description: l.capsuleAccessRuleSummary(inherited, rules.length - inherited),
+        title: group,
+        trailing: rules.length < 2
+            ? null
+            : TRMenu(
+                key: ValueKey('all:$group'),
+                trigger: Text(l.capsuleAccessApplyAll),
+                menuChildren: [
+                  for (final entry in labels.entries)
+                    TRMenuItem(
+                      onPressed: () {
+                        if (editable) setState(() => rules.updateAll((_, _) => entry.key));
+                      },
+                      child: Text(entry.value),
+                    ),
+                ],
+              ),
+        child: TRSettingsForm(
+          children: [
+            for (final scope in rules.keys)
+              TRSelect<CapsuleDecision>.controlled(
+                key: ValueKey('$group:$scope'),
+                label: scope,
+                inlineValue: true,
+                presentation: presentation,
+                enabled: editable,
+                value: rules[scope],
+                items: [
+                  for (final entry in labels.entries) TRSelectItem(value: entry.key, label: entry.value),
+                ],
+                onValueChange: (value) {
+                  if (value != null && editable) setState(() => rules[scope] = value);
+                },
+              ),
+          ],
+        ),
+      );
+    }
+
     Widget binding(
       String group,
       String alias,
@@ -160,11 +169,13 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
           if (id != null) l.capsuleBoundOrigins,
           if (choices.isEmpty) l.capsuleAccessNoMatch,
         ],
-        ?id,
+        if (id != null && id != choices[id]) id,
       ];
       return TRSelect<String>.controlled(
         key: ValueKey('$group:$alias'),
         label: credential == null ? alias : group,
+        inlineValue: true,
+        enabled: editable,
         helperText: details.isEmpty ? null : details.join('\n'),
         presentation: presentation,
         value: id ?? '',
@@ -243,15 +254,21 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
           binding(title, alias, slots[alias], choices, (id) => slots[alias] = id),
       ],
     );
+    final showRules = !widget.accountsOnly && (access.tools.isNotEmpty || access.network.isNotEmpty);
+    final showBindings =
+        !widget.accountsOnly && (access.environments.isNotEmpty || access.profiles.isNotEmpty);
     final controls = <Widget>[
-      if (access.credentials.isNotEmpty) ...[
-        AppText.support(l.capsuleAccessWarning),
-        AppText.support(l.capsuleAccountHint),
-        for (final e in access.credentials.entries) accountPicker(e.key, e.value),
-      ],
-      if (!widget.accountsOnly) ...[
+      if (showRules) ...[
         if (access.tools.isNotEmpty) decisions(l.capsuleTools, access.tools),
         if (access.network.isNotEmpty) decisions(l.sourceNetwork, access.network),
+      ],
+      if (showBindings) ...[
+        TRFlowColumn.related(
+          children: [
+            Semantics(header: true, child: AppText.paneTitle(l.capsuleAccessBindings)),
+            AppText.support(l.capsuleAccessBindingsHint),
+          ],
+        ),
         if (access.environments.isNotEmpty)
           bindings(l.settingsEnvironments, access.environments, {
             for (final env in widget.envs)
@@ -259,6 +276,16 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
           }),
         if (access.profiles.isNotEmpty)
           bindings(l.browserProfiles, access.profiles, {for (final p in widget.profiles) p.id: p.name}),
+      ],
+      if (access.credentials.isNotEmpty) ...[
+        TRFlowColumn.related(
+          children: [
+            if (!widget.accountsOnly) Semantics(header: true, child: AppText.paneTitle(l.capsuleAccounts)),
+            AppText.support(l.capsuleAccessWarning),
+            AppText.support(l.capsuleAccountHint),
+          ],
+        ),
+        for (final e in access.credentials.entries) accountPicker(e.key, e.value),
       ],
     ];
     return PopScope<bool>(
@@ -283,10 +310,15 @@ class _CapsuleAccessEditorState extends State<_CapsuleAccessEditor>
         pattern: Editing(label: l.commonSave, dirty: dirty, valid: valid, busy: busy, save: save),
         error: valid ? error : l.capsuleChanged,
         children: [
-          Text('${widget.item.title} · ${l.capsuleVersion} ${widget.item.revision}'),
+          TRFlowColumn.related(
+            children: [
+              AppText.support('${widget.item.title} · ${l.capsuleVersion} ${widget.item.revision}'),
+              if (showRules) AppText.support(l.capsuleAccessInheritHint),
+            ],
+          ),
           if (controls.isEmpty)
             SettingsEmptyState(widget.accountsOnly ? l.capsuleAccountsEmpty : l.capsuleAccessEmpty),
-          for (final control in controls) IgnorePointer(ignoring: !valid, child: control),
+          for (final control in controls) IgnorePointer(ignoring: !editable, child: control),
         ],
       ),
     );

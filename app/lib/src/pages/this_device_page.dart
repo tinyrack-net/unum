@@ -14,7 +14,6 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../device/feature.dart';
-import 'local_server_settings.dart';
 import '../device/this_computer.dart';
 import '../session.dart';
 import '../settings.dart';
@@ -93,7 +92,6 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
                 ),
               ],
             ),
-          if (config?.local == true) LocalServerSettings(session: widget.session),
           if (!device.isEmpty)
             Section(
               title: defaultDeviceName(context.l10n),
@@ -106,10 +104,10 @@ class _ThisDeviceSettingsState extends State<ThisDeviceSettings> with CommandLan
               child: TRFlowColumn.pageGroups(
                 mainAxisSize: MainAxisSize.max,
                 children: [
-                  if (link.settingsFeatures.isNotEmpty)
+                  if (link.features.isNotEmpty)
                     TRSettingsGroup(
                       children: [
-                        for (final f in link.settingsFeatures)
+                        for (final f in link.features)
                           TRNavigationRow.staticContent(
                             leading: Icon(f.icon),
                             label: Text(f.title),

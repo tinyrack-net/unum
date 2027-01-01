@@ -74,17 +74,12 @@ struct BrowserScope {
 
 impl BrowserScope {
     fn validate_blockers(&self) -> Result<()> {
-        ensure!(self.blockers.len() <= 16, "expected at most 16 browser blocker rules");
+        let mut seen = BTreeSet::new();
         let exact = |value: &Option<String>, limit| {
             value.as_deref().is_some_and(|s| !s.is_empty() && s.trim() == s && s.len() <= limit)
         };
-        for (i, rule) in self.blockers.iter().enumerate() {
-            ensure!(
-                !self.blockers[..i].iter().any(|other| other.kind == rule.kind
-                    && other.message == rule.message
-                    && other.button == rule.button),
-                "duplicate browser blocker rule"
-            );
+        for rule in &self.blockers {
+            ensure!(seen.insert((&rule.kind, &rule.message, &rule.button)), "duplicate browser blocker rule");
             match rule.kind.as_str() {
                 "modal" => ensure!(
                     exact(&rule.message, 2048)
@@ -141,7 +136,7 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
                 .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(browser.profile.as_str()))),
             "refresh.browser.profile must be a declared profile alias"
         );
-        ensure!((1..=8).contains(&browser.origins.len()), "expected 1-8 browser origins");
+        ensure!(!browser.origins.is_empty(), "expected at least one browser origin");
         ensure!(
             browser.origins.iter().all(|o| exact_origin(o)),
             "browser origins must be exact https origins such as https://www.example.com"
@@ -194,9 +189,10 @@ impl Declaration {
     }
 
     pub(super) fn request(&self, scripts: &[Script]) -> RefreshRequest {
+        let mut seen = BTreeSet::new();
         let mut fetch: Vec<Grant> = vec![];
         for grant in scripts.iter().flat_map(|s| &s.fetch) {
-            if !fetch.contains(grant) {
+            if seen.insert((&grant.url, &grant.methods)) {
                 fetch.push(grant.clone());
             }
         }
@@ -252,12 +248,12 @@ pub(crate) struct Approval {
     interrupted: AtomicBool,
     tabs: Mutex<Vec<Arc<browser_hub::Session>>>,
     writes: Mutex<BTreeMap<String, Pending>>,
+    pg_sealed: AtomicBool,
 }
 
 struct Pending {
     stamp: String,
     state: BTreeMap<String, Value>,
-    image: Option<String>,
     changed_keys: bool,
 }
 
@@ -307,9 +303,6 @@ impl Approval {
         if let Some(w) = self.writes.lock().unwrap().get(name) {
             ensure!(w.stamp == snapshot.generation, Overtaken);
             snapshot.storage.clone_from(&w.state);
-            if let Some(image) = &w.image {
-                snapshot.db_image.clone_from(image);
-            }
         }
         Ok(())
     }
@@ -319,26 +312,18 @@ impl Approval {
         name: &str,
         stamp: &str,
         state: &BTreeMap<String, Value>,
-        image: Option<&str>,
         changed_keys: bool,
     ) -> Result<()> {
         self.check_dialogs()?;
+        catalog::storage(serde_json::to_vec(state)?.len())?;
         let mut writes = self.writes.lock().unwrap();
         let w = writes.entry(name.into()).or_insert_with(|| Pending {
             stamp: stamp.into(),
             state: Default::default(),
-            image: None,
             changed_keys: false,
         });
         ensure!(w.stamp == stamp, Overtaken);
-        ensure!(
-            serde_json::to_vec(state)?.len() <= 1024 * 1024 && image.is_none_or(|i| i.len() <= 349528),
-            "storage too large"
-        );
         w.state.clone_from(state);
-        if let Some(image) = image {
-            w.image = Some(image.into());
-        }
         w.changed_keys |= changed_keys;
         Ok(())
     }
@@ -369,7 +354,28 @@ impl Approval {
         self.check_dialogs()
     }
 
+    // Close browser activity before opening a native SQL transaction. This
+    // path intentionally supports one store, never partial multi-store commit.
+    pub(super) async fn seal_for_sql(&self, turn: &Turn<'_>, name: &str) -> Result<()> {
+        ensure!(
+            self.id == name && self.writes.lock().unwrap().is_empty(),
+            "cannot mix stores in browser refresh"
+        );
+        if self.pg_sealed.load(Ordering::Acquire) {
+            return self.check_dialogs();
+        }
+        self.check_dialogs()?;
+        self.check_blockers().await?;
+        let (browser, tabs) = (turn.browsers.in_background(), turn.conv.id);
+        tokio::spawn(async move { browser.close(tabs).await }).await?;
+        self.check(turn).await?;
+        self.pg_sealed.store(true, Ordering::Release);
+        Ok(())
+    }
     async fn commit(&self, turn: &Turn<'_>) -> Result<()> {
+        if self.pg_sealed.load(Ordering::Acquire) {
+            return self.check_dialogs();
+        }
         self.check_dialogs()?;
         self.check_blockers().await?;
         // Stop all page activity before checking revisions for the last time.
@@ -382,7 +388,7 @@ impl Approval {
         let mut tx = turn.runtime.db.pool.begin().await?;
         let mut changed = false;
         for (name, w) in writes {
-            turn.runtime.write_capsule(&mut tx, &name, &w.stamp, &w.state, w.image.as_deref()).await?;
+            turn.runtime.commit_capsule_on(&mut tx, &name, &w.stamp, &w.state).await?;
             changed |= w.changed_keys;
         }
         self.check_dialogs()?;
@@ -479,7 +485,6 @@ impl Resources {
             storage: Default::default(),
             generation: String::new(),
             revision: source.revision,
-            db_image: String::new(),
             has_view: true,
         };
         self.validate_refresh(&draft).await.context("invalid refresh in capsule.json")
@@ -571,6 +576,7 @@ impl Resources {
             interrupted: Default::default(),
             tabs: Default::default(),
             writes: Default::default(),
+            pg_sealed: AtomicBool::new(false),
         })
     }
 
@@ -700,7 +706,7 @@ pub(crate) async fn start(
                     });
                     r.refreshes.running.lock().unwrap().insert(key.clone(), job.clone());
                     let slot = Occupied { refreshes: r.refreshes.clone(), key, job: job.clone() };
-                    tokio::spawn(drive(app.clone(), approval, slot));
+                    tokio::spawn(Box::pin(drive(app.clone(), approval, slot)));
                     return r.refresh_running(id, &job).await;
                 }
             }
@@ -747,7 +753,8 @@ pub(crate) async fn cancel(app: &UserScope, id: &str, revision: i64) -> Result<(
 
 async fn drive(app: Arc<UserScope>, approval: Approval, slot: Occupied) {
     let conv = app.conversations.unattended_draft();
-    let outcome = attempt(&app, &approval, &slot.job, &conv).await;
+    let outcome =
+        super::in_execution(slot.job.run, Box::pin(attempt(&app, &approval, &slot.job, &conv))).await;
     conv.stop();
     // Detached, so the tabs also close when the browser answers slowly.
     let (browsers, tabs) = (app.browsers.in_background(), conv.id);
@@ -791,7 +798,7 @@ async fn attempt(app: &Arc<UserScope>, approval: &Approval, job: &Job, conv: &Co
         // Only a request nobody can answer stops this conversation.
         _ = crate::agent::stopped(&mut stop) => return attention(),
         // The exchange enforces the shared deadline. This only covers its setup.
-        result = tokio::time::timeout(limits::WALL + Duration::from_secs(60), execute(app, approval, conv)) => result,
+        result = tokio::time::timeout(Duration::from_secs(app.runtime.control.policy().wall_seconds + 60), Box::pin(execute(app, approval, conv))) => result,
     };
     match result {
         _ if conv.needs_attention() => attention(),
@@ -808,16 +815,16 @@ async fn execute(app: &Arc<UserScope>, approval: &Approval, conv: &Conversation)
     let deps = crate::api::turn_deps(app, conv, LlmClient::unconfigured(), None).await?;
     let turn = Turn { refresh: Some(approval), ..deps.turn(conv) };
     let d = &approval.declared;
-    let output = crate::agent::scheduled(
+    let output = Box::pin(crate::agent::scheduled(
         &turn,
         &approval.id,
         Some(d.tool.clone()),
         d.args.clone(),
         &approval.reviewed,
-    )
+    ))
     .await?;
     if approval.browser_run() {
-        approval.commit(&turn).await?;
+        Box::pin(approval.commit(&turn)).await?;
     }
     Ok(output)
 }
@@ -826,6 +833,12 @@ const TIMED_OUT: &str = "The refresh took too long and was stopped.";
 
 /// Tool errors can quote pages, arguments or services. Only fixed text leaves here.
 fn explain(approval: &Approval, error: &anyhow::Error) -> Outcome {
+    if error.is::<super::UnknownWrite>() {
+        return Outcome::new(RefreshState::Failed, "The result of the external request is unknown.");
+    }
+    if let Some(fault) = error.downcast_ref::<unum_proto::runtime::RuntimeFault>() {
+        return Outcome::new(RefreshState::Failed, fault.message());
+    }
     let text = error.to_string();
     if let Some(login_url) = approval.login(&text) {
         return Outcome {

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SQLite runs in cargo test --workspace. Reuse that build for a disposable PG upgrade.
+# Additional PostgreSQL upgrade checks against a disposable container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export POSTGRES_PASSWORD
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-pg=$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:17-alpine)
+pg=$(docker run --rm -d -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:18.7)
 trap 'docker rm -f "$pg" >/dev/null' EXIT
 port=$(docker port "$pg" 5432/tcp)
 # Wait for TCP, not the temporary Unix socket used by initdb.
@@ -15,6 +15,7 @@ n=0
 for name in \
     chat::entries::tests::postgres_entries_upgrade \
     store::providers::tests::accounts_migrate_together_or_not_at_all_postgres \
+    registry::tests::scoped_postgres \
     domain::store::drafts_postgres \
     domain::store::accounts::scoped_postgres; do
     n=$((n + 1))
