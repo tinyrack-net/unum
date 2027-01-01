@@ -18,13 +18,7 @@ import '../widgets.dart';
 
 /// First screen of the native apps: where is your Unum server?
 class ConnectPage extends StatefulWidget {
-  const ConnectPage({
-    required this.onConnect,
-    this.onPair,
-    this.initialUrl,
-    this.error,
-    super.key,
-  });
+  const ConnectPage({required this.onConnect, this.onPair, this.initialUrl, this.error, super.key});
 
   final Future<void> Function(String url, bool Function() current) onConnect;
 

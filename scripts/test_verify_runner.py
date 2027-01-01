@@ -83,6 +83,16 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run.call_args.args[0], self.rust[1])
 
     def test_only_accounts_builds_a_server(self):
+        # Check both plans independently of SDK artifacts in this checkout.
+        with patch('verify.PACKAGE_CONFIG', Mock(**{'exists.return_value': False})), \
+                patch('verify.L10N', Mock(**{'exists.return_value': False})):
+            self.assertEqual(list(commands(['flutter:all'], False)), [
+                ('app', ['flutter', 'pub', 'get', '--enforce-lockfile']),
+                ('app', ['flutter', 'gen-l10n']),
+                ('app', ['flutter', 'test']),
+            ])
+        self.enterContext(patch('verify.PACKAGE_CONFIG', Mock(**{'exists.return_value': True})))
+        self.enterContext(patch('verify.L10N', Mock(**{'exists.return_value': True})))
         widgets = list(commands(['flutter:all'], False))
         self.assertEqual(widgets, [('app', ['flutter', 'test'])])
         self.assertEqual(runner.resources(widgets[0][1]), ('flutter',))

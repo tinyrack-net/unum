@@ -98,11 +98,7 @@ void main() {
     addTearDown(session.dispose);
     await open(
       t,
-      SetupPage(
-        config: session.config!,
-        status: session.status!,
-        onDone: (_) => fail('unexpected setup'),
-      ),
+      SetupPage(config: session.config!, status: session.status!, onDone: (_) => fail('unexpected setup')),
     );
     await t.enterText(field(l.setupCode), 'demo');
     await t.tap(find.text(l.commonContinue));

@@ -754,7 +754,11 @@ void main() {
         final rows = tester.widgetList<TRNavigationRow>(find.byType(TRNavigationRow));
         expect(rows.map((row) => (row.label as Text).data), [
           for (final category in SettingsCategory.destinations.where(
-            (c) => c.parent == null && c != SettingsCategory.users && c != SettingsCategory.connect && c != SettingsCategory.resources,
+            (c) =>
+                c.parent == null &&
+                c != SettingsCategory.users &&
+                c != SettingsCategory.connect &&
+                c != SettingsCategory.resources,
           ))
             if (category != SettingsCategory.developer || developer) category.label(l),
         ]);
