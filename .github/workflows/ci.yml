@@ -96,7 +96,12 @@ jobs:
             opts=(-o Dir::Etc::sourcelist="$work/pgdg.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$work/lists")
             apt-get "${opts[@]}" update
             apt-get "${opts[@]}" download postgresql-18 postgresql-client-18
+            # Extracting PGDG packages does not resolve shared library dependencies.
+            # Use Ubuntu's signed archive and keep the library private to the fixture.
+            sudo apt-get update
+            apt-get download liburing2
             for package in *.deb; do dpkg-deb -x "$package" .; done
+            LD_LIBRARY_PATH="$work/usr/lib/x86_64-linux-gnu" "$work/usr/lib/postgresql/18/bin/postgres" --version
             echo "UNUM_TEST_PG_ROOT=$work/usr" >> "$GITHUB_ENV"
           fi
       - name: Test workspace against private PostgreSQL
