@@ -32,7 +32,7 @@ pub struct Registry {
     pool: PgPool,
 }
 
-async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
+async fn migrated_pool(url: &str) -> Result<PgPool> {
     let options: PgConnectOptions = url.parse().context("invalid database URL")?;
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -46,7 +46,7 @@ async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
         .await
         .context("connect hub database")?;
     let mut conn = pool.acquire().await?;
-    let mut migrator = sqlx::migrate!("./migrations/postgres");
+    let mut migrator = sqlx::migrate!("./migrations");
     migrator.dangerous_set_table_name("unum_hub._sqlx_migrations");
     // Even IF NOT EXISTS requires database CREATE. Skip DDL for provisioned schemas;
     // otherwise SQLx creates the schema under its database-wide migration lock.
@@ -56,7 +56,7 @@ async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
     {
         migrator.create_schema("unum_hub");
     }
-    migrator.run_direct(target, &mut *conn, false).await.context("migrate unum_hub schema")?;
+    migrator.run_direct(None, &mut *conn, false).await.context("migrate unum_hub schema")?;
     Ok(pool)
 }
 
@@ -73,7 +73,7 @@ impl Registry {
         let url = url
             .filter(|s| s.starts_with("postgres://") || s.starts_with("postgresql://"))
             .context("hub PostgreSQL URL required")?;
-        let pool = migrated_pool(url, None).await?;
+        let pool = migrated_pool(url).await?;
         Ok(Self { pool, owner: PRIMARY })
     }
 
@@ -175,20 +175,21 @@ pub fn new_token() -> String {
 mod tests {
     use super::*;
 
-    async fn upgrade(url: &str) -> Result<()> {
-        let pool = migrated_pool(url, Some(1)).await?;
+    async fn exercise_scopes(url: &str) -> Result<()> {
+        let db = Registry::load(Path::new("."), Some(url)).await?;
         let token = new_token();
-        let legacy = serde_json::json!({"enabled":true,"name":"workstation","provider":"node","token":token});
-        sqlx::query("INSERT INTO environments (name, record) VALUES ('workstation', $1)")
-            .bind(legacy.to_string())
-            .execute(&pool)
-            .await?;
-        pool.close().await;
+        db.insert(&EnvRecord {
+            enabled: true,
+            name: "workstation".into(),
+            token: token.clone(),
+            wsl: None,
+            details: None,
+            mcp_servers: vec![],
+        })
+        .await?;
+        db.pool.close().await;
 
         let db = Registry::load(Path::new("."), Some(url)).await?;
-        let stored: String =
-            sqlx::query_scalar("SELECT record FROM environments").fetch_one(&db.pool).await?;
-        assert!(serde_json::from_str::<serde_json::Value>(&stored)?.get("provider").is_none());
         let (owner, mut record) = db.authenticate("workstation", &token).await?.unwrap();
         assert_eq!(owner, PRIMARY);
         assert_eq!(db.list().await?.len(), 1);
@@ -202,6 +203,10 @@ mod tests {
         assert!(db.authenticate("wrong", &token).await?.is_none());
         record.enabled = false;
         other.update(&record).await?;
+        db.pool.close().await;
+        let db = Registry::load(Path::new("."), Some(url)).await?;
+        let other = db.scoped(id);
+        assert_eq!(db.authenticate("workstation", &record.token).await?.unwrap().0, id);
         assert!(db.get("workstation").await?.unwrap().enabled);
         db.remove("workstation").await?;
         assert!(db.list().await?.is_empty());
@@ -215,7 +220,7 @@ mod tests {
         let url = unum_test_db::fresh().await?;
         let public = PgPool::connect(&url).await?;
         sqlx::query("CREATE TABLE public._sqlx_migrations (marker integer)").execute(&public).await?;
-        let (first, second) = tokio::try_join!(migrated_pool(&url, None), migrated_pool(&url, None))?;
+        let (first, second) = tokio::try_join!(migrated_pool(&url), migrated_pool(&url))?;
         for pool in [&first, &second] {
             let mut held = pool.acquire().await?;
             let mut extra = pool.acquire().await?;
@@ -229,11 +234,19 @@ mod tests {
                 assert_eq!(path, "unum_hub");
             }
         }
-        let versions: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM unum_hub._sqlx_migrations WHERE success")
-                .fetch_one(&public)
-                .await?;
-        assert_eq!(versions, sqlx::migrate!("./migrations/postgres").iter().count() as i64);
+        let history: Vec<(i64, String, bool, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, description, success, checksum FROM unum_hub._sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&public)
+        .await?;
+        let migrations = sqlx::migrate!("./migrations");
+        let expected: Vec<_> = migrations
+            .iter()
+            .filter(|m| !m.migration_type.is_down_migration())
+            .map(|m| (m.version, m.description.to_string(), true, m.checksum.to_vec()))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(history, expected);
         assert!(
             sqlx::query("SELECT marker FROM public._sqlx_migrations").fetch_all(&public).await?.is_empty()
         );
@@ -241,14 +254,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrade_postgres() -> Result<()> {
-        upgrade(&unum_test_db::fresh().await?).await
+    async fn scoped_pairings_survive_reopen() -> Result<()> {
+        exercise_scopes(&unum_test_db::fresh().await?).await
     }
 
     #[tokio::test]
     #[ignore = "requires an empty disposable UNUM_TEST_POSTGRES_URL"]
     async fn scoped_postgres() -> Result<()> {
-        upgrade(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
+        exercise_scopes(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
     }
 
     #[tokio::test]

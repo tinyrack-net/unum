@@ -17,7 +17,7 @@ FROM rust-source AS builder
 # Public https origin only. No runtime credentials or implicit consent.
 ARG UNUM_CONNECT_ORIGIN=""
 ARG UNUM_CONNECT_PUSH=""
-COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
+COPY app/web/capsule_host.js app/web/capsule_action.js app/web/capsule_layout.js ./app/web/
 # Worktrees share this target cache, and a checkout's mtimes say nothing about
 # what the cache last compiled. Compare content with the inputs of the last
 # successful build: changed files become newer than every artifact, unchanged
@@ -92,7 +92,7 @@ ENTRYPOINT ["/usr/local/bin/envd"]
 
 # stdio-only test fixture; no CDP listener or host mount. Not a release target.
 FROM rust-source AS test-module-builder
-COPY app/web/pod_host.js app/web/pod_action.js app/web/pod_layout.js ./app/web/
+COPY app/web/capsule_host.js app/web/capsule_action.js app/web/capsule_layout.js ./app/web/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p unum-core --example module_check
 

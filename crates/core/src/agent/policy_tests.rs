@@ -228,8 +228,8 @@ async fn two_agents_can_maintain_different_capsules_without_crossing_ids() -> Re
     call(second, "capsule_save", save("one", 1)).await?;
     assert!(call(second, "capsule_delete", delete("one", 1)).await.is_err());
     call(second, "capsule_delete", delete("one", 2)).await?;
-    assert!(app.runtime.pod_source("one").await.is_err());
-    assert_eq!(app.runtime.pod_source("two").await?.revision, 1);
+    assert!(app.runtime.capsule_source("one").await.is_err());
+    assert_eq!(app.runtime.capsule_source("two").await?.revision, 1);
     let profiles = app.store.agent_profiles().await?;
     let rules = &profiles.resolve(Some(second)).permissions;
     assert!(!rules.contains_key("capsule:edit:one") && !rules.contains_key("capsule:delete:one"));
@@ -352,7 +352,7 @@ async fn websearch_capsule_dom_snapshot_respects_tool_and_profile_access() -> Re
     let source = serde_json::from_value(json!({"id":"websearch","title":"Web search","revision":0,
         "files":{"capsule.json":manifest.to_string(),"lookup.js":"export default async () => 1",
             "server.js":"export default {fetch(){return Response.json(null)}}"}}))?;
-    app.runtime.put_pod(source, false).await?;
+    app.runtime.put_capsule(source, false).await?;
     let mut grant = access::load(app, "websearch").await?;
     grant.profiles.insert("search".into(), Some(profile.to_string()));
     grant.tools.insert("browser_open".into(), "allow".into());

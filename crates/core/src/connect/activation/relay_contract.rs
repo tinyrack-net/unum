@@ -154,7 +154,7 @@ mod relay_contract {
         ensure!(io.read_u8().await? == Kind::PushReply as u8);
         ensure!(io.read_u32().await? == PUSH_ID);
         let length = io.read_u32().await? as usize;
-        ensure!(length <= 112);
+        ensure!(matches!(length, 6 | 8 | 11));
         let mut data = zeroize::Zeroizing::new(vec![0; length]);
         io.read_exact(&mut data).await?;
         Ok(data)

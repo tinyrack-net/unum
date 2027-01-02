@@ -10,7 +10,7 @@ use rustls::{
     sign::{CertifiedKey, SingleCertAndKey},
 };
 use sha2::{Digest, Sha256};
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -112,7 +112,7 @@ impl IdentityProtector {
 
 /// Check before opening any manual credential, then atomically recheck after
 /// validation. A concurrent auto initializer can win, but never be overwritten.
-pub(super) async fn check_manual(pool: &AnyPool) -> Result<()> {
+pub(super) async fn check_manual(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "SELECT slot FROM connect_identity WHERE slot=1 AND state IN ('fresh','legacy') AND length(sealed)=0",
     )
@@ -121,7 +121,7 @@ pub(super) async fn check_manual(pool: &AnyPool) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn record_manual(pool: &AnyPool) -> Result<()> {
+pub(super) async fn record_manual(pool: &PgPool) -> Result<()> {
     let result = sqlx::query("UPDATE connect_identity SET state='legacy' WHERE slot=1 AND state IN ('fresh','legacy') AND length(sealed)=0")
         .execute(pool).await?;
     ensure!(result.rows_affected() == 1, invalid());
@@ -130,7 +130,7 @@ pub(super) async fn record_manual(pool: &AnyPool) -> Result<()> {
 
 /// An explicit address change may retire the identity but must retain the original
 /// protection keys. Only revoked, push-blocked device records may survive it.
-async fn fresh_key_policy(conn: &mut sqlx::AnyConnection) -> Result<bool> {
+async fn fresh_key_policy(conn: &mut sqlx::PgConnection) -> Result<bool> {
     let restore: i64 = sqlx::query_scalar(
         "SELECT s.restore_keys FROM connect_settings s CROSS JOIN connect_registration r
         WHERE s.slot=1 AND r.slot=1 AND r.origin_revision=s.origin_revision
@@ -154,7 +154,7 @@ async fn fresh_key_policy(conn: &mut sqlx::AnyConnection) -> Result<bool> {
 
 /// Hold the Core writer lock across provisioning. Neither a missing singleton nor a
 /// legacy or damaged installation is evidence of first use.
-pub(super) async fn allow_key_creation(conn: &mut sqlx::AnyConnection) -> Result<bool> {
+pub(super) async fn allow_key_creation(conn: &mut sqlx::PgConnection) -> Result<bool> {
     sqlx::query("SELECT slot FROM connect_identity WHERE slot=1 FOR UPDATE").fetch_one(&mut *conn).await?;
     let state: String = sqlx::query_scalar(
         "SELECT i.state FROM connect_identity i CROSS JOIN connect_registration r
@@ -169,7 +169,7 @@ pub(super) async fn allow_key_creation(conn: &mut sqlx::AnyConnection) -> Result
 /// `None` leaves disabled and manual modes untouched. Reject even partial
 /// manual settings; the caller must also rule out unrecorded manual history.
 pub(crate) async fn prepare(
-    pool: &AnyPool,
+    pool: &PgPool,
     opt_in: Option<&IdentityProtector>,
     any_manual_setting: bool,
 ) -> Result<Option<Prepared>> {
@@ -183,7 +183,7 @@ pub(crate) async fn prepare(
 
 /// Keep the consent check, key selection and identity publication in one Core transaction.
 pub(super) async fn prepare_locked(
-    conn: &mut sqlx::AnyConnection,
+    conn: &mut sqlx::PgConnection,
     protector: &IdentityProtector,
 ) -> Result<Prepared> {
     let (state, sealed): (String, Vec<u8>) =
@@ -227,7 +227,7 @@ mod tests {
     use super::*;
     use crate::db::Db;
 
-    async fn blob(pool: &AnyPool) -> Result<Vec<u8>> {
+    async fn blob(pool: &PgPool) -> Result<Vec<u8>> {
         Ok(sqlx::query_scalar("SELECT sealed FROM connect_identity").fetch_one(pool).await?)
     }
 
@@ -297,18 +297,17 @@ mod tests {
     #[tokio::test]
     async fn refuse_manual_and_prior_bindings() -> Result<()> {
         let key = IdentityProtector::new(&[8; 32])?;
-        for legacy in [true, false] {
-            let db = Db::connect_until(&unum_test_db::fresh().await?, 56).await?;
-            if !legacy {
-                db.migrate().await?;
-            }
+        for prior in [true, false] {
+            let db = Db::connect(&unum_test_db::fresh().await?).await?;
             sqlx::query(
                 "INSERT INTO connect_remote_targets(server_id,device_id,owner_id) VALUES ('s','d','o')",
             )
             .execute(&db.pool)
             .await?;
-            if legacy {
-                db.migrate().await?;
+            if prior {
+                sqlx::query("UPDATE connect_identity SET state='legacy' WHERE slot=1")
+                    .execute(&db.pool)
+                    .await?;
                 sqlx::query("DELETE FROM connect_remote_targets").execute(&db.pool).await?;
             }
             assert!(prepare(&db.pool, None, true).await?.is_none());

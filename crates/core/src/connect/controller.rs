@@ -57,7 +57,7 @@ impl std::fmt::Debug for Controller {
 
 impl Controller {
     pub(crate) async fn configure(
-        pool: &sqlx::AnyPool,
+        pool: &sqlx::PgPool,
         vault: &Path,
         system_vault: &vault::Vault,
     ) -> Arc<Self> {

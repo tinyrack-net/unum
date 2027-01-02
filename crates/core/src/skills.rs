@@ -244,7 +244,7 @@ impl Skills {
         Ok((files, directories))
     }
 
-    fn summary_from(row: &sqlx::any::AnyRow, files: Vec<String>) -> Result<SkillSummary> {
+    fn summary_from(row: &sqlx::postgres::PgRow, files: Vec<String>) -> Result<SkillSummary> {
         Ok(SkillSummary {
             id: row.get::<String, _>("id").parse()?,
             name: row.get("name"),

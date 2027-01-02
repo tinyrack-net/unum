@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     extract::{
         Query, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -24,7 +24,10 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use unum_proto::{
-    envd::{EnvdToHub, ExecRequest, Op, OpResult},
+    envd::{
+        ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION, ENVD_UPDATE_REQUIRED, EnvdToHub, ExecRequest, Hello, Op,
+        OpResult,
+    },
     hub::{CreateEnvRequest, CreateEnvResponse, EnvInfo, EnvState, ErrorBody},
 };
 
@@ -456,12 +459,34 @@ async fn envd_connect(
             warn!("envd session ended: {e:#}");
         }
     });
+    response.headers_mut().insert(ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION.into());
     response.headers_mut().insert(unum_proto::envd::MCP_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::MCP_CONFIG_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::FOLDER_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::SEARCH_CAPABILITY, "1".parse().unwrap());
     response.headers_mut().insert(unum_proto::envd::READ_BYTES_CAPABILITY, "1".parse().unwrap());
     Ok(response)
+}
+
+fn parse_hello(text: &str) -> Result<Hello> {
+    match serde_json::from_str::<EnvdToHub>(text) {
+        Ok(EnvdToHub::Hello(hello)) if hello.protocol_version == ENVD_PROTOCOL_VERSION => Ok(hello),
+        _ => bail!("{ENVD_UPDATE_REQUIRED}"),
+    }
+}
+
+#[test]
+fn hello_requires_matching_protocol_before_registration() {
+    let mut hello = serde_json::json!({"type":"hello", "env_name":"pc", "envd_version":"test", "os":"test", "hostname":"host"});
+    assert_eq!(parse_hello(&hello.to_string()).unwrap_err().to_string(), ENVD_UPDATE_REQUIRED);
+    for version in
+        [serde_json::json!(ENVD_PROTOCOL_VERSION + 1), serde_json::json!("1"), serde_json::Value::Null]
+    {
+        hello["protocol_version"] = version;
+        assert!(parse_hello(&hello.to_string()).is_err());
+    }
+    hello["protocol_version"] = ENVD_PROTOCOL_VERSION.into();
+    assert_eq!(parse_hello(&hello.to_string()).unwrap().env_name, "pc");
 }
 
 async fn envd_session(
@@ -472,9 +497,16 @@ async fn envd_session(
 ) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
     let hello = match tokio::select! {biased; _=active.changed()=>return Ok(()), frame=stream.next()=>frame} {
-        Some(Ok(Message::Text(t))) => match serde_json::from_str::<EnvdToHub>(&t)? {
-            EnvdToHub::Hello(h) => h,
-            _ => bail!("expected hello"),
+        Some(Ok(Message::Text(t))) => match parse_hello(&t) {
+            Ok(hello) => hello,
+            Err(error) => {
+                sink.send(Message::Close(Some(CloseFrame {
+                    code: close_code::PROTOCOL,
+                    reason: ENVD_UPDATE_REQUIRED.into(),
+                })))
+                .await?;
+                return Err(error);
+            }
         },
         _ => bail!("connection closed before hello"),
     };

@@ -1,6 +1,6 @@
 use crate::db::Db;
 use anyhow::{Result, ensure};
-use sqlx::{Row, any::AnyRow};
+use sqlx::{Row, postgres::PgRow};
 use unum_proto::features::*;
 use uuid::Uuid;
 
@@ -8,7 +8,7 @@ pub struct Notes<'a> {
     pub db: &'a Db,
     pub project: Option<Uuid>,
 }
-fn note(row: AnyRow) -> Result<Note> {
+fn note(row: PgRow) -> Result<Note> {
     Ok(Note {
         id: row.get::<String, _>("id").parse()?,
         project_id: row.get::<Option<String>, _>("project_id").map(|p| p.parse()).transpose()?,

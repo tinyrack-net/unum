@@ -107,7 +107,7 @@ async fn offline_cdp_capture() -> Result<()> {
     });
     for (width, height, dark) in [(390, 844, false), (1440, 900, true)] {
         let (jpeg, info) = service
-            .pod_capture(bundle.clone(), width, height, dark, |_| async {
+            .capsule_capture(bundle.clone(), width, height, dark, |_| async {
                 anyhow::bail!("unexpected request")
             })
             .await?;

@@ -10,6 +10,7 @@
 
 pub mod agents;
 pub mod browser;
+pub mod capsules;
 pub mod client;
 pub mod connect;
 pub mod device;
@@ -18,7 +19,6 @@ pub mod features;
 pub mod hub;
 pub mod instructions;
 pub mod mcp;
-pub mod pods;
 pub mod policy;
 pub mod prompts;
 pub mod runtime;

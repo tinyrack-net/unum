@@ -171,7 +171,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         tokio::select! {
             biased;
             _ = active.revoked() => (),
-            _ = mux::serve(&active, identity, &mut tls) => (),
+            _ = mux::serve(&active, &mut tls) => (),
         }
     }
     timeout(Duration::from_secs(5), tls.shutdown()).await??;

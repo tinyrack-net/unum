@@ -20,7 +20,9 @@ use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 use tracing::{info, warn};
-use unum_proto::envd::{ENVD_PATH, EnvdToHub, Hello, HubToEnvd};
+use unum_proto::envd::{
+    ENVD_PATH, ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION, ENVD_UPDATE_REQUIRED, EnvdToHub, Hello, HubToEnvd,
+};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Unum execution environment daemon")]
@@ -134,6 +136,27 @@ async fn main() -> Result<()> {
     }
 }
 
+fn check_hub_protocol(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Result<()> {
+    let mut versions = headers.get_all(ENVD_PROTOCOL_HEADER).iter();
+    anyhow::ensure!(
+        versions.next() == Some(&HeaderValue::from(ENVD_PROTOCOL_VERSION)) && versions.next().is_none(),
+        "{ENVD_UPDATE_REQUIRED}"
+    );
+    Ok(())
+}
+
+#[test]
+fn hub_protocol_requires_one_matching_version() {
+    let mut headers = tokio_tungstenite::tungstenite::http::HeaderMap::new();
+    assert_eq!(check_hub_protocol(&headers).unwrap_err().to_string(), ENVD_UPDATE_REQUIRED);
+    headers.insert(ENVD_PROTOCOL_HEADER, HeaderValue::from(ENVD_PROTOCOL_VERSION + 1));
+    assert!(check_hub_protocol(&headers).is_err());
+    headers.insert(ENVD_PROTOCOL_HEADER, HeaderValue::from(ENVD_PROTOCOL_VERSION));
+    check_hub_protocol(&headers).unwrap();
+    headers.append(ENVD_PROTOCOL_HEADER, HeaderValue::from(ENVD_PROTOCOL_VERSION));
+    assert!(check_hub_protocol(&headers).is_err());
+}
+
 async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<config::Local>) -> Result<()> {
     let url = format!("{}{}?name={}", args.hub_url.trim_end_matches('/'), ENVD_PATH, args.name);
     let mut request = url.into_client_request()?;
@@ -148,6 +171,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<config::Loc
     )
     .await
     .context("connect to env-hub")?;
+    check_hub_protocol(response.headers())?;
     info!(hub = %args.hub_url, "connected");
     let (mut sink, mut stream) = ws.split();
 
@@ -156,6 +180,7 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<config::Loc
     let managed = negotiated
         && response.headers().get(unum_proto::envd::MCP_CONFIG_CAPABILITY).is_some_and(|v| v == "1");
     let hello = EnvdToHub::Hello(Hello {
+        protocol_version: ENVD_PROTOCOL_VERSION,
         env_name: args.name.clone(),
         mcp: if negotiated { mcp.tools() } else { vec![] },
         mcp_servers: if managed { mcp.status() } else { vec![] },
@@ -188,6 +213,13 @@ async fn run_session(args: &Args, state: &Arc<ops::State>, mcp: &Arc<config::Loc
     while let Some(msg) = stream.next().await {
         let text = match msg? {
             Message::Text(t) => t,
+            Message::Close(Some(frame))
+                if frame.code
+                    == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Protocol =>
+            {
+                warn!("{ENVD_UPDATE_REQUIRED}");
+                break;
+            }
             Message::Close(_) => break,
             _ => continue,
         };

@@ -393,12 +393,12 @@ async fn chromium_sign_in_socket_follows_the_grant() -> Result<()> {
         tokio::time::timeout(Duration::from_secs(5), end).await.expect("socket stays open");
     };
     let socket = connect(2).await;
-    app.runtime.set_pod_permission("read", permission(2, Some(false)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission("read", permission(2, Some(false)), &Policy::default()).await?;
     closed(socket).await;
-    app.runtime.set_pod_permission("read", permission(3, Some(true)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission("read", permission(3, Some(true)), &Policy::default()).await?;
     let socket = connect(4).await;
-    let rename = PodManage::Rename { revision: 4, title: "New".into() };
-    app.runtime.manage_pod("read", rename, false).await?;
+    let rename = CapsuleManage::Rename { revision: 4, title: "New".into() };
+    app.runtime.manage_capsule("read", rename, false).await?;
     closed(socket).await;
     let socket = connect(5).await;
     app.disable();
@@ -413,7 +413,7 @@ async fn chromium_dialog_blocks_nested_refresh_completion() -> Result<()> {
     let test = app().await?;
     let app = &test.app;
     let site = site().await;
-    app.runtime.put_pod(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    app.runtime.put_capsule(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
     for name in ["alert", "confirm"] {
         let profile = first_profile(app).await;
         let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":[site.origin]}});

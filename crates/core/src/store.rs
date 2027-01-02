@@ -158,7 +158,7 @@ impl Store {
             && self.password_hash().await?.is_none()
         {
             let path = std::env::var("CORE_INITIAL_PASSWORD_FILE")
-                .context("No local password. For a legacy OIDC administrator use --restore-legacy-oidc-admin with the original issuer; for password-only recovery provide CORE_INITIAL_PASSWORD_FILE.")?;
+                .context("No local password. Verify the configured issuer; for password-only recovery provide CORE_INITIAL_PASSWORD_FILE.")?;
             let password = std::fs::read_to_string(path)?;
             self.change_password(password.trim_end_matches(['\r', '\n'])).await?;
         }
@@ -192,30 +192,16 @@ impl Store {
         self.put(LLM, llm).await
     }
 
-    /// Converts every account's LLM settings to the current version, or none
-    /// of them. Run before serving requests.
-    pub async fn migrate_llm(&self) -> Result<()> {
-        let mut tx = self.db.pool.begin().await?;
-        let rows = sqlx::query("SELECT owner_id, value FROM settings WHERE key=$1 ORDER BY owner_id")
-            .bind(LLM)
-            .fetch_all(&mut *tx)
-            .await?;
-        for row in rows {
-            let (owner, old): (String, String) = (row.try_get("owner_id")?, row.try_get("value")?);
-            let Some(new) = Connections::migrate(&old).with_context(|| format!("account {owner}"))? else {
-                continue;
-            };
-            let updated =
-                sqlx::query("UPDATE settings SET value=$1 WHERE owner_id=$2 AND key=$3 AND value=$4")
-                    .bind(serde_json::to_string(&new)?)
-                    .bind(&owner)
-                    .bind(LLM)
-                    .bind(old)
-                    .execute(&mut *tx)
-                    .await?;
-            anyhow::ensure!(updated.rows_affected() == 1, "LLM settings changed during migration");
+    /// Check every account before serving requests, without changing stored settings.
+    pub async fn validate_llm(&self) -> Result<()> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT owner_id, value FROM settings WHERE key=$1 ORDER BY owner_id")
+                .bind(LLM)
+                .fetch_all(&self.db.pool)
+                .await?;
+        for (owner, raw) in rows {
+            Connections::parse(&raw).with_context(|| format!("account {owner}"))?;
         }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -361,7 +347,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn cancel_reset(&self, tx: &mut sqlx::AnyConnection) -> Result<()> {
+    pub(crate) async fn cancel_reset(&self, tx: &mut sqlx::PgConnection) -> Result<()> {
         sqlx::query("DELETE FROM password_reset WHERE owner_id=$1")
             .bind(self.db.owner.to_string())
             .execute(tx)
@@ -414,7 +400,7 @@ impl Store {
         self.db.changed("sessions");
     }
 
-    pub(crate) async fn delete_sessions(&self, tx: &mut sqlx::AnyConnection) -> Result<Vec<Uuid>> {
+    pub(crate) async fn delete_sessions(&self, tx: &mut sqlx::PgConnection) -> Result<Vec<Uuid>> {
         let ids: Vec<String> = sqlx::query_scalar("DELETE FROM sessions WHERE owner_id=$1 RETURNING id")
             .bind(self.db.owner.to_string())
             .fetch_all(tx)
@@ -518,7 +504,7 @@ impl Store {
     }
 }
 
-fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
+fn session_from(row: &sqlx::postgres::PgRow) -> Result<Session> {
     Ok(Session {
         owner: row.try_get::<String, _>("owner_id")?.parse()?,
         id: row.try_get::<String, _>("id")?.parse()?,
@@ -530,7 +516,7 @@ fn session_from(row: &sqlx::any::AnyRow) -> Result<Session> {
     })
 }
 
-async fn write_password(tx: &mut sqlx::AnyConnection, owner: Uuid, hash: &str) -> Result<()> {
+async fn write_password(tx: &mut sqlx::PgConnection, owner: Uuid, hash: &str) -> Result<()> {
     let result = sqlx::query("UPDATE accounts SET password_hash=$1 WHERE id=$2")
         .bind(hash)
         .bind(owner.to_string())
@@ -541,7 +527,7 @@ async fn write_password(tx: &mut sqlx::AnyConnection, owner: Uuid, hash: &str) -
 }
 
 pub(crate) async fn audit(
-    conn: &mut sqlx::AnyConnection,
+    conn: &mut sqlx::PgConnection,
     actor: Uuid,
     target: Uuid,
     action: &str,
@@ -673,28 +659,15 @@ async fn password_reset_is_single_use_and_revokes_sessions() -> Result<()> {
 
 #[cfg(test)]
 #[tokio::test]
-async fn legacy_credentials_and_settings_move_to_primary() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = Db::connect_until(&unum_test_db::for_path(&dir.path().join("legacy.db")).await?, 38).await?;
-    let hash = hash_password("legacy password")?;
-    sqlx::query(
-        "INSERT INTO settings(key,value) VALUES ('admin_password_hash',$1),('setup_completed','true')",
-    )
-    .bind(serde_json::to_string(&hash)?)
-    .execute(&db.pool)
-    .await?;
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO sessions(id,name,token_hash,created_at,last_seen) VALUES ($1,'old',$2,1,1)")
-        .bind(id.to_string())
-        .bind(sha256("legacy token"))
-        .execute(&db.pool)
-        .await?;
-    db.migrate().await?;
-    let store = Store::new(db);
-    assert!(store.is_configured().await?);
-    assert!(store.get::<String>("admin_password_hash").await?.is_none());
-    assert!(store.verify_password("legacy password").await);
-    let session = store.resolve("legacy token").await?.unwrap();
-    assert_eq!((session.owner, session.id), (crate::PRIMARY, id));
+async fn credentials_and_sessions_survive_restart() -> Result<()> {
+    let url = unum_test_db::fresh().await?;
+    let store = Store::new(Db::connect(&url).await?);
+    store.change_password("test password").await?;
+    let (issued, token) = store.create_session("test", None).await?;
+    store.db.pool.close().await;
+    let reopened = Store::new(Db::connect(&url).await?);
+    assert!(reopened.verify_password("test password").await);
+    let session = reopened.resolve(&token).await?.unwrap();
+    assert_eq!((session.owner, session.id), (crate::PRIMARY, issued.id));
     Ok(())
 }

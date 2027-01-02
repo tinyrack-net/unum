@@ -4,7 +4,7 @@ use super::{LIMIT, Relay, ServerIdentity, Store, now, transport};
 use futures::StreamExt;
 use reqwest::{StatusCode, Upgraded, header::*};
 use serde::Deserialize;
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::time::Duration;
 use tokio::time::timeout;
 use tokio_tungstenite::{
@@ -20,7 +20,7 @@ use uuid::Uuid;
 type Socket = WebSocketStream<Upgraded>;
 
 struct Target<'a> {
-    pool: &'a AnyPool,
+    pool: &'a PgPool,
     owner: Uuid,
     server: Uuid,
     session: Uuid,
@@ -229,7 +229,7 @@ mod tests {
         // Measure the network contract, not unrelated migration contention.
         timeout(limit, exercise(case, pool, t)).await.unwrap_or_else(|_| panic!("{case}"));
     }
-    async fn exercise(case: &str, pool: AnyPool, t: Target<'_>) {
+    async fn exercise(case: &str, pool: PgPool, t: Target<'_>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let management = "a".repeat(64);

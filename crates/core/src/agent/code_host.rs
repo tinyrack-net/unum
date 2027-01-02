@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::access;
 use crate::runtime::callable;
 use anyhow::ensure;
-use unum_proto::pods::CapsuleAccess;
+use unum_proto::capsules::CapsuleAccess;
 use unum_proto::runtime::{CAPSULE_DEPTH, RuntimeFault};
 
 /// The parent pins the complete effective access at entry. The leaf alone
@@ -492,7 +492,7 @@ async fn capsule_dispatch_uses_only_the_leaf_grants_and_rechecks_ancestors() -> 
         let source = serde_json::from_value(json!({"id":id,"title":"Check","revision":0,
             "files":{"capsule.json":manifest.to_string(),"check.js":"export default async () => 1",
                 "server.js":"export default {fetch(){return Response.json(null)}}"}}))?;
-        app.runtime.put_pod(source, false).await?;
+        app.runtime.put_capsule(source, false).await?;
         let mut grant = access::load(app, id).await?;
         grant.tools.insert(name.into(), "allow".into());
         grant.tools.insert("file_read".into(), "deny".into());
@@ -545,7 +545,7 @@ async fn standing_capsule_read_is_pending_and_bound_to_one_snapshot() -> Result<
     let manifest = json!({"tools":{},"permissions":{"tools":["time_now"]}});
     let source = serde_json::from_value(json!({"id":"clock","title":"Clock","revision":0,
         "files":{"capsule.json":manifest.to_string(),"server.js":"export default {fetch(){return Response.json(null)}}"}}))?;
-    app.runtime.put_pod(source, false).await?;
+    app.runtime.put_capsule(source, false).await?;
     let mut access = access::load(app, "clock").await?;
     access.tools.insert("time_now".into(), "ask".into());
     access::save(app, "clock", access).await?;
@@ -601,7 +601,7 @@ async fn standing_origin_commits_only_after_success_and_never_grants_other_sites
     let source = serde_json::from_value(
         json!({"id":"reader","title":"Reader","revision":0,"files":{"capsule.json":manifest.to_string(),"server.js":"export default {fetch(){return Response.json(null)}}","read.js":format!("export default async (_,ctx) => (await ctx.fetch('{origin}/feed')).text()")}}),
     )?;
-    app.runtime.put_pod(source, false).await?;
+    app.runtime.put_capsule(source, false).await?;
     let mut grant = access::load(app, "reader").await?;
     grant.network.insert(origin.clone(), "ask".into());
     access::save(app, "reader", grant).await?;

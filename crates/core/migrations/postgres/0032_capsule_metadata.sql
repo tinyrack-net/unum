@@ -1,6 +1,0 @@
-ALTER TABLE capsule_projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
-ALTER TABLE capsule_projects ADD COLUMN icon TEXT NOT NULL DEFAULT '';
-ALTER TABLE capsule_projects ADD COLUMN color TEXT NOT NULL DEFAULT '';
-ALTER TABLE capsule_history ADD COLUMN description TEXT NOT NULL DEFAULT '';
-ALTER TABLE capsule_history ADD COLUMN icon TEXT NOT NULL DEFAULT '';
-ALTER TABLE capsule_history ADD COLUMN color TEXT NOT NULL DEFAULT '';

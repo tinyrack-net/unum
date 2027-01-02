@@ -11,7 +11,7 @@ pub(crate) fn validate_capsule_rules(rules: &Rules) -> anyhow::Result<()> {
         anyhow::ensure!(valid_action(action), "Invalid capsule action");
         if let Some(id) = id {
             anyhow::ensure!(action != "create", "Creation cannot target an existing capsule");
-            crate::runtime::pods::check_id(id)?;
+            crate::runtime::capsules::check_id(id)?;
         }
     }
     Ok(())

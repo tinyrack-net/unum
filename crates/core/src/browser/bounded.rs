@@ -1,6 +1,6 @@
 //! Browser calls of a capsule refresh, held to the approved sites on both ends.
 use super::*;
-use unum_proto::{browser::BrowserBlocker, pods::BlockerRule};
+use unum_proto::{browser::BrowserBlocker, capsules::BlockerRule};
 
 fn approved(layers: &[BrowserBlocker], rules: &[BlockerRule], id: Uuid, reference: u32) -> bool {
     let Some(top) = layers.first() else { return false };

@@ -58,7 +58,7 @@ fn expressions_and_fetch_metadata() {
 
 #[test]
 fn server_module_uses_shared_fetch() {
-    let wrapper = include_str!("../../core/src/runtime/pod_http.js");
+    let wrapper = include_str!("../../core/src/runtime/capsule_http.js");
     let req = json!({"live": true,"capsule":true,"args":{"http":{"method":"POST","path":"/in"}},
       "code":format!("const UNUM = null;\n{wrapper}"),
       "modules":{"server.js":r#"
@@ -75,7 +75,7 @@ fn server_module_uses_shared_fetch() {
         Some(json!({"status":200,"binary":true,"body":"4pyT","headers":{"X-Test":"yes"}}).to_string())
     });
     assert_eq!(out.error, None);
-    assert_eq!(out.result["body"], "[\"https://pod.invalid/in\",\"\u{2713}\",\"yes\"]");
+    assert_eq!(out.result["body"], "[\"https://capsule.invalid/in\",\"\u{2713}\",\"yes\"]");
 }
 
 #[test]

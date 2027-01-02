@@ -1,0 +1,16 @@
+{
+  "protocol_version": 1,
+  "auth": {
+    "mode": "password",
+    "display_name": null
+  },
+  "name": "Unum",
+  "version": "test",
+  "configured": true,
+  "llm_defaults": {
+    "presets": [],
+    "base_url": "",
+    "model": "",
+    "has_key": false
+  }
+}

@@ -76,7 +76,7 @@ fn oversized_schema_is_not_silently_truncated() {
 }
 
 #[test]
-fn pods_expose_only_source_management_and_isolated_previews() {
+fn capsules_expose_only_source_management_and_isolated_previews() {
     let (c, exposed) = catalog(crate::runtime::specs());
     assert_eq!(search(&c, json!({"namespace":"capsule"}))["total"], 12);
     assert_eq!(search(&c, json!({"query":"캡슐"}))["matches"][0]["namespace"], "capsule");

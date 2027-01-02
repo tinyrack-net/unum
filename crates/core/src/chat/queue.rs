@@ -43,7 +43,7 @@ impl Queue {
             pending: self.pending.clone(),
         }
     }
-    async fn write(&mut self, conn: &mut sqlx::AnyConnection, owner: Uuid, id: Uuid) -> Result<()> {
+    async fn write(&mut self, conn: &mut sqlx::PgConnection, owner: Uuid, id: Uuid) -> Result<()> {
         self.revision += 1;
         let result=sqlx::query("INSERT INTO conversation_queues(conversation_id,revision,paused,pending,owner_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(conversation_id) DO UPDATE SET revision=excluded.revision, paused=excluded.paused, pending=excluded.pending WHERE conversation_queues.owner_id=excluded.owner_id")
             .bind(id.to_string()).bind(self.revision as i64).bind(i64::from(self.paused)).bind(serde_json::to_string(&self.pending)?).bind(owner.to_string())
@@ -76,7 +76,7 @@ impl Promotion {
     }
     pub(super) async fn write(
         &mut self,
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         owner: Uuid,
         chat: Uuid,
     ) -> Result<bool> {
@@ -153,7 +153,11 @@ impl Conversation {
             Ok(st.queue.clone())
         })
     }
-    async fn commit_queue(&self, mut tx: sqlx::Transaction<'_, sqlx::Any>, mut queue: Queue) -> Result<()> {
+    async fn commit_queue(
+        &self,
+        mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+        mut queue: Queue,
+    ) -> Result<()> {
         queue.write(&mut tx, self.db.owner, self.id).await?;
         tx.commit().await?;
         self.with(|st| self.publish_queue(st, queue));

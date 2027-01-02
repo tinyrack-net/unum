@@ -1,4 +1,4 @@
-//! Pairing and authenticated post-pair provisioning. Drive enrollment to completion even on disconnect;
+//! Pairing-time push provisioning. Drive enrollment to completion even on disconnect;
 //! discard the handoff if the original authenticated channel is no longer live.
 #![allow(dead_code)] // Session dispatch and revocation scheduling are separate.
 
@@ -59,21 +59,6 @@ impl Central for PushRelay<'_> {
     async fn remove(&self, binding: Binding) -> Result<(), Remote> {
         PushRelay::remove(self, binding).await
     }
-}
-
-/// Only after an explicit, session-bound post-pair consent transition.
-pub(in crate::connect) async fn post_pair(
-    identity: &ServerIdentity,
-    store: &Store,
-    session: Uuid,
-    fingerprint: &str,
-) -> Result<Handoff, Failure> {
-    let relay = identity.push_relay().ok_or(Failure::Disabled)?;
-    let protector = identity.delivery_protector().ok_or(Failure::Disabled)?;
-    if !store.connect_push_allowed(session, fingerprint).await.map_err(|_| Failure::Local)? {
-        return Err(Failure::Denied);
-    }
-    register(&relay, identity.server_id, store, protector, session, fingerprint).await
 }
 
 /// Initial enrollment is allowed only on the verified stream that consumed the invitation.

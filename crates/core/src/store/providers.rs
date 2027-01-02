@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, HashSet};
 use unum_proto::client::{DefaultModel, LlmKind, LlmModelOverride, LlmPreset, TurnModel};
 use uuid::Uuid;
 
-mod legacy;
-
 const VERSION: u32 = 2;
 
 pub(crate) fn presets() -> Vec<LlmPreset> {
@@ -302,18 +300,6 @@ impl Connections {
             ensure!(valid_model(&default.model), "invalid default model");
         }
         Ok(())
-    }
-
-    /// `raw` converted to the current version; None when it already is.
-    pub(super) fn migrate(raw: &str) -> Result<Option<Self>> {
-        let value: Value = serde_json::from_str(raw).ok().context("LLM settings are not valid JSON")?;
-        if value.get("version").is_some() {
-            Self::parse(raw)?;
-            return Ok(None);
-        }
-        let migrated = legacy::convert(raw)?;
-        migrated.validate()?;
-        Ok(Some(migrated))
     }
 
     pub fn find(&self, id: Uuid) -> Option<&Provider> {

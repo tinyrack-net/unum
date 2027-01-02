@@ -14,7 +14,7 @@ pub(crate) struct DeviceListing {
 }
 
 impl DeviceListing {
-    pub(super) fn from_row(row: AnyRow) -> Result<Self> {
+    pub(super) fn from_row(row: PgRow) -> Result<Self> {
         let created_at = row.try_get::<i64, _>("created_at")?.try_into()?;
         let last_seen = row.try_get::<i64, _>("last_seen")?.try_into()?;
         let platform = row.try_get("platform")?;

@@ -39,22 +39,8 @@ impl Accounts {
         {
             leases.disabled.insert(id.parse()?);
         }
-        // A configured server is never claimable through a new login. On
-        // upgrade retain the old admin binding only with persisted proof.
+        // A session is not proof of a permanent administrator binding.
         let issuer = auth.issuer().unwrap_or("");
-        if !issuer.is_empty() && store.is_configured().await? {
-            sqlx::query(
-                "INSERT INTO oidc_identities(identity_hash,issuer,owner_id)
-                SELECT MIN(identity_hash),$1,owner_id FROM sessions
-                WHERE owner_id=$2 AND identity_hash IS NOT NULL
-                GROUP BY owner_id HAVING COUNT(DISTINCT identity_hash)=1
-                ON CONFLICT(owner_id) DO NOTHING",
-            )
-            .bind(issuer)
-            .bind(PRIMARY.to_string())
-            .execute(&db.pool)
-            .await?;
-        }
         let primary: Option<String> =
             sqlx::query_scalar("SELECT identity_hash FROM oidc_identities WHERE issuer=$1 AND owner_id=$2")
                 .bind(issuer)
@@ -63,7 +49,7 @@ impl Accounts {
                 .await?;
         if store.is_configured().await? && !auth.password() {
             anyhow::ensure!(sqlx::query("SELECT 1 FROM accounts a JOIN oidc_identities i ON a.id=i.owner_id WHERE a.role='admin' AND a.status='active' AND i.issuer=$1")
-                .bind(issuer).fetch_optional(&db.pool).await?.is_some(),"No active administrator linked to this issuer. Verify the issuer. For an unbound legacy administrator only, stop the server and use --restore-legacy-oidc-admin. Do not reset data.");
+                .bind(issuer).fetch_optional(&db.pool).await?.is_some(),"No active administrator linked to this issuer. Verify the issuer. Verify the binding offline before starting. Do not reset data.");
         }
         store.apply_auth_policy(auth.password(), primary.as_deref()).await?;
         // Turning off signup leaves existing bindings usable. Changing issuer

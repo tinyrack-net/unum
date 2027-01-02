@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const local = file => path.resolve(__dirname, file);
 const radar = Object.fromEntries(['html','css','js'].map(ext => [ext, fs.readFileSync(local('../radar/public/app.' + ext),'utf8')]));
-const ledgerRoot = local('../../../examples/pods/ledger/public');
+const ledgerRoot = local('../../../examples/capsules/ledger/public');
 const asset = name => fs.readFileSync(path.join(ledgerRoot,name),'utf8');
 const ledger = {
   html:asset('app.html'), css:asset('app.css'), js:asset('app.js'),
@@ -19,7 +19,7 @@ async function check(browser, width, height, colorScheme, name) {
   page.on('request', r => errors.push(r.url()));
   page.setDefaultTimeout(4000);
   await page.setContent('<style>body{margin:0;color-scheme:light dark}iframe{border:0;width:100%;height:100%;position:fixed}</style><iframe></iframe>');
-  await page.addScriptTag({path:local('../../../app/web/pod_host.js')});
+  await page.addScriptTag({path:local('../../../app/web/capsule_host.js')});
   await page.evaluate(({bundle,name}) => {
     const items = [
       ['flutter','프레임 지연을 줄이는 렌더링 전략','프로파일링 도구로 화면 전환 시 발생하는 병목을 찾고, 불필요한 위젯 빌드를 줄이는 방법을 소개합니다.'],
@@ -29,7 +29,7 @@ async function check(browser, width, height, colorScheme, name) {
     ].map(([source,title,summary],i)=>({id:String(i),source,title,summary,link:`https://example.invalid/${i}`}));
 
     window.posts = [];
-    window.unumMountPod(document.querySelector('iframe'), JSON.stringify(bundle), async raw => {
+    window.unumMountCapsule(document.querySelector('iframe'), JSON.stringify(bundle), async raw => {
       const [,method,path,body,type] = JSON.parse(raw);
       const reply = (o,status=200) => JSON.stringify([status,'application/json',JSON.stringify(o)]);
       if (method !== 'POST' || type !== 'application/json') throw Error('unexpected operation');

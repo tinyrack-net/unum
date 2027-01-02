@@ -17,7 +17,7 @@ pub(super) async fn open(
 ) -> Result<Response, ApiError> {
     let refresh = match (query.capsule, query.revision) {
         (Some(id), Some(revision)) => {
-            let approval = app.runtime.refresh_approval(&id, revision).await.map_err(pod_error)?;
+            let approval = app.runtime.refresh_approval(&id, revision).await.map_err(capsule_error)?;
             if !approval.uses_profile(profile) {
                 return Err(ApiError::new(StatusCode::FORBIDDEN, "Profile not approved"));
             }

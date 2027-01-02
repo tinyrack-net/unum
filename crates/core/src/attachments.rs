@@ -74,9 +74,8 @@ struct Objects {
 }
 
 impl Objects {
-    fn new(owner: Uuid, id: Uuid, legacy: bool) -> Self {
-        let prefix =
-            if legacy && owner == crate::PRIMARY { String::new() } else { format!("users/{owner}/") };
+    fn new(owner: Uuid, id: Uuid) -> Self {
+        let prefix = format!("users/{owner}/");
         Self {
             original: Path::from(format!("{prefix}unum/attachments/{id}")),
             thumbnail: Path::from(format!("{prefix}unum/thumbnails/{id}")),
@@ -200,7 +199,7 @@ async fn bounded_bytes(object: object_store::GetResult, len: u64) -> Result<axum
     Ok(bytes)
 }
 
-fn row_to(r: &sqlx::any::AnyRow) -> Result<Attachment> {
+fn row_to(r: &sqlx::postgres::PgRow) -> Result<Attachment> {
     Ok(Attachment {
         id: r.get::<String, _>("id").parse()?,
         name: r.get("name"),
@@ -231,8 +230,6 @@ impl Attachments {
         }
     }
 
-    // Only migrated primary rows may address unprefixed keys. Never probe
-    // legacy storage as a fallback for a missing or unauthorized object.
     async fn objects(&self, id: Uuid, purging: bool) -> Result<Objects> {
         let sql = if purging {
             "SELECT legacy_object FROM attachments WHERE owner_id=$1 AND id=$2 AND removal<>''"
@@ -244,7 +241,8 @@ impl Attachments {
             .bind(id.to_string())
             .fetch_one(&self.db.pool)
             .await?;
-        Ok(Objects::new(self.db.owner, id, legacy != 0))
+        anyhow::ensure!(legacy == 0, "attachment requires offline object cutover");
+        Ok(Objects::new(self.db.owner, id))
     }
 
     pub(crate) async fn key(&self, id: Uuid) -> Result<Path> {
@@ -324,7 +322,7 @@ impl Attachments {
     ) -> Result<Attachment> {
         let a =
             Attachment { id: Uuid::new_v4(), name, mime: mime.into(), size: bytes.len() as u64, metadata };
-        let path = Objects::new(self.db.owner, a.id, false).original;
+        let path = Objects::new(self.db.owner, a.id).original;
         self.store.put(&path, bytes.into()).await.context("could not store the file")?;
         self.record_file(origin, draft, a, path).await
     }
@@ -362,7 +360,7 @@ impl Attachments {
     /// Inherit only files visible at the fork point, never another chat's files.
     /// Removed files retain their tombstone without becoming readable again.
     pub(crate) async fn inherit(
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         owner: Uuid,
         source: Uuid,
         target: Uuid,
@@ -402,7 +400,7 @@ impl Attachments {
     }
 
     pub(crate) async fn reserve(
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         owner: Uuid,
         conversation: Uuid,
         ids: &[Uuid],
@@ -457,7 +455,7 @@ impl Attachments {
     }
 
     pub(crate) async fn visible(
-        conn: &mut sqlx::AnyConnection,
+        conn: &mut sqlx::PgConnection,
         owner: Uuid,
         conversation: Uuid,
         id: Uuid,
@@ -622,7 +620,7 @@ impl Attachments {
     /// Publish the transfer in the same transaction as the transcript. Unpublished
     /// snapshots stay pending and are swept like abandoned uploads.
     pub async fn publish(
-        db: &mut sqlx::AnyConnection,
+        db: &mut sqlx::PgConnection,
         owner: Uuid,
         conversation: Uuid,
         id: Uuid,
@@ -826,19 +824,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migrated_objects_and_new_uploads_are_owner_bound() -> Result<()> {
-        let db = Db::connect_until(&unum_test_db::fresh().await?, 38).await?;
+    async fn stored_objects_and_new_uploads_are_owner_bound() -> Result<()> {
+        let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let old = Uuid::new_v4();
-        sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES($1,'deleted','old','text/plain',3,1)")
-            .bind(old.to_string()).execute(&db.pool).await?;
+        let chats = crate::chat::Conversations::load(db.clone()).await?;
+        let original = chats.create("original", None).await?.id;
+        sqlx::query("INSERT INTO attachments(id,owner_id,conversation_id,name,mime,size,created_at) VALUES($1,$2,$3,'old','text/plain',3,1)")
+            .bind(old.to_string()).bind(db.owner.to_string()).bind(original.to_string()).execute(&db.pool).await?;
+        assert!(chats.delete(original).await?);
         sqlx::query("UPDATE file_retention SET days=30").execute(&db.pool).await?;
         db.migrate().await?;
         let owner = Uuid::new_v4();
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'other@example.test','Other','user','active')")
             .bind(owner.to_string()).execute(&db.pool).await?;
         let store = Arc::new(object_store::memory::InMemory::new());
-        let legacy = Path::from(format!("unum/attachments/{old}"));
-        store.put(&legacy, "old".into()).await?;
+        let existing = Objects::new(db.owner, old).original;
+        store.put(&existing, "old".into()).await?;
         let a = Attachments::new(db, store.clone());
         let b = a.scoped(owner);
         assert_eq!(a.bytes(old).await?, b"old");
@@ -891,7 +892,7 @@ mod tests {
             );
         }
         a.remove(old).await?;
-        assert!(store.head(&legacy).await.is_err());
+        assert!(store.head(&existing).await.is_err());
         Ok(())
     }
 
@@ -907,9 +908,9 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (320, 120));
         assert_eq!(decoded.to_rgba8().get_pixel(0, 0)[3], 0);
         assert_eq!(a.bytes(id).await?, original);
-        assert_eq!(a.store.get(&Objects::new(a.db.owner, id, false).thumbnail).await?.bytes().await?, first);
+        assert_eq!(a.store.get(&Objects::new(a.db.owner, id).thumbnail).await?.bytes().await?, first);
         // Simulate a missing original to prove a freshly opened store hits the cache.
-        a.store.delete(&Objects::new(a.db.owner, id, false).original).await?;
+        a.store.delete(&Objects::new(a.db.owner, id).original).await?;
         a.db.pool.close().await;
         drop(a);
         let db = Db::connect(&unum_test_db::for_path(&dir.join("core.db")).await?).await?;
@@ -919,9 +920,9 @@ mod tests {
         );
         assert_eq!(a.thumbnail(id).await?, first);
         assert!(a.discard(id).await?);
-        assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
         // An orphaned cache key alone never grants access.
-        a.store.put(&Objects::new(a.db.owner, id, false).thumbnail, first.into()).await?;
+        a.store.put(&Objects::new(a.db.owner, id).thumbnail, first.into()).await?;
         assert!(a.thumbnail(id).await.is_err());
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
@@ -947,12 +948,12 @@ mod tests {
             .execute(&a.db.pool)
             .await?;
         assert_eq!(a.expire().await?, 1);
-        assert!(a.store.head(&Objects::new(a.db.owner, kept, false).thumbnail).await.is_ok());
+        assert!(a.store.head(&Objects::new(a.db.owner, kept).thumbnail).await.is_ok());
         a.remove(kept).await?;
         for id in [pending, sent, kept] {
             assert!(a.thumbnail(id).await.is_err());
-            assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
-            assert!(a.store.head(&Objects::new(a.db.owner, id, false).original).await.is_err());
+            assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
+            assert!(a.store.head(&Objects::new(a.db.owner, id).original).await.is_err());
         }
         Ok(())
     }
@@ -979,8 +980,8 @@ mod tests {
         assert!(a.thumbnail(id).await.is_err());
         assert!(a.claim(Uuid::new_v4(), &[id]).await.is_err());
         a.expire().await?;
-        assert!(a.store.head(&Objects::new(a.db.owner, id, false).thumbnail).await.is_err());
-        assert!(a.store.head(&Objects::new(a.db.owner, id, false).original).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
+        assert!(a.store.head(&Objects::new(a.db.owner, id).original).await.is_err());
         Ok(())
     }
 

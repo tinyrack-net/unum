@@ -2,7 +2,7 @@
 use super::{ServerIdentity, identity, protection, registration::Central, valid_origin};
 use crate::store::connect::{delivery::DeliveryProtector, settings::POLICY};
 use anyhow::{Result, anyhow, ensure};
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(crate) async fn startup(
-    pool: &AnyPool,
+    pool: &PgPool,
     get: impl Fn(&str) -> Option<OsString>,
     vault: &Path,
 ) -> Option<Arc<ServerIdentity>> {
@@ -26,7 +26,7 @@ pub(crate) async fn startup(
 
 /// Installation-managed external storage. Never fall back to local or supplied keys.
 pub(crate) async fn startup_with_vault(
-    pool: &AnyPool,
+    pool: &PgPool,
     vault: &vault::Vault,
     origin: &str,
     remote: bool,
@@ -75,7 +75,7 @@ fn flag(value: Option<OsString>) -> Result<bool> {
 }
 
 async fn configure(
-    pool: &AnyPool,
+    pool: &PgPool,
     get: impl Fn(&str) -> Option<OsString>,
     vault: &Path,
 ) -> Result<Option<ServerIdentity>> {

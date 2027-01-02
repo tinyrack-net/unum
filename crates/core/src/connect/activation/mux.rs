@@ -1,5 +1,5 @@
 //! Authenticated application channels, strictly increasing request IDs. Every job is scoped to this TLS stream.
-use super::{Active, ServerIdentity, control};
+use super::{Active, control};
 use anyhow::{Result, ensure};
 use axum::http::header;
 use futures::{
@@ -181,11 +181,7 @@ fn parse_open(payload: &[u8]) -> Result<ChannelRequest> {
     Ok(request)
 }
 
-pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
-    active: &Active,
-    identity: &ServerIdentity,
-    stream: &mut S,
-) -> Result<()> {
+pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(active: &Active, stream: &mut S) -> Result<()> {
     let mut decoder = Decoder::default();
     let mut buf = [0; 16384];
     let mut last = 0;
@@ -203,7 +199,7 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     match frame.kind {
                         Kind::PushRequest => {
                             ensure!(native.is_empty(),"overlapping control requests");
-                            native.push(control::control(active,identity,frame.payload==b"enable"));
+                            native.push(control::control(active,frame.payload));
                         }
                         Kind::Open => {
                             ensure!(id>last && pending.len()<CONCURRENT && jobs.len()<CONCURRENT,"bad open");
@@ -241,10 +237,9 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
             }
-            Some(control::Reply{frame,ack})=native.next(),if !native.is_empty()=>{
+            Some(frame)=native.next(),if !native.is_empty()=>{
                 let bytes=frame.encode()?;
                 timeout(Duration::from_secs(10),async {stream.write_all(&bytes).await?;stream.flush().await}).await??;
-                if let Some(ack)=ack{let _=ack.send(());}
             }
             Some(frame)=responses.recv()=>{
                 let Some(channel)=pending.get_mut(&frame.id) else {continue};
@@ -326,7 +321,6 @@ mod tests {
     #[tokio::test]
     async fn notifications_check_active_device_on_each_open() -> Result<()> {
         let (_app, active) = fixture().await?;
-        let identity = crate::connect::test_identity()?;
         let (mut server, client) = duplex(4096);
         let mut c = Client(client);
         let drive = async {
@@ -342,13 +336,12 @@ mod tests {
             c.response(3, 401).await?;
             Ok::<_, anyhow::Error>(())
         };
-        tokio::select! {result=serve(&active,&identity,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(5),drive)=>result?}
+        tokio::select! {result=serve(&active,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(5),drive)=>result?}
     }
 
     #[tokio::test]
     async fn credited_upload_multiplex_cancel_and_discard() -> Result<()> {
         let (_app, active) = fixture().await?;
-        let identity = crate::connect::test_identity()?;
         let (mut server, client) = duplex(4096);
         let mut c = Client(client);
         let drive = async {
@@ -389,13 +382,12 @@ mod tests {
             c.response(7, 400).await?; // Existing handler rejects empty files.
             Ok::<_, anyhow::Error>(())
         };
-        tokio::select! {result=serve(&active,&identity,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(5),drive)=>result?}
+        tokio::select! {result=serve(&active,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(5),drive)=>result?}
     }
 
     #[tokio::test]
     async fn limits_expiry_and_final_permission_check() -> Result<()> {
         let (_app, active) = fixture().await?;
-        let identity = crate::connect::test_identity()?;
         let (mut server, client) = duplex(4096);
         let mut c = Client(client);
         let drive = async {
@@ -431,13 +423,12 @@ mod tests {
             assert_eq!(count, 0);
             Ok::<_, anyhow::Error>(())
         };
-        tokio::select! {result=serve(&active,&identity,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(25),drive)=>result?}
+        tokio::select! {result=serve(&active,&mut server)=>panic!("early EOF {result:?}"), result=timeout(Duration::from_secs(25),drive)=>result?}
     }
 
     #[tokio::test]
     async fn no_pipelining_before_or_between_credits() -> Result<()> {
         let (_app, active) = fixture().await?;
-        let identity = crate::connect::test_identity()?;
         for initial in [true, false] {
             let (mut server, client) = duplex(4096);
             let mut c = Client(client);
@@ -450,10 +441,9 @@ mod tests {
                 c.0.write_all(&data.repeat(2)).await?;
                 Ok::<_, anyhow::Error>(())
             };
-            let (result, sent) = timeout(Duration::from_secs(5), async {
-                tokio::join!(serve(&active, &identity, &mut server), drive)
-            })
-            .await?;
+            let (result, sent) =
+                timeout(Duration::from_secs(5), async { tokio::join!(serve(&active, &mut server), drive) })
+                    .await?;
             sent?;
             assert_eq!(result.unwrap_err().to_string(), "missing upload credit");
         }
@@ -464,7 +454,6 @@ mod tests {
     async fn native_control_is_serial_and_does_not_advance_application_ids() -> Result<()> {
         use unum_proto::connect::stream::PUSH_ID;
         let (_app, active) = fixture().await?;
-        let identity = crate::connect::test_identity()?;
         let (mut server, client) = duplex(4096);
         let mut c = Client(client);
         let drive = async {
@@ -481,10 +470,9 @@ mod tests {
             c.0.write_all(&bytes.repeat(2)).await?;
             Ok::<_, anyhow::Error>(())
         };
-        let (result, sent) = timeout(Duration::from_secs(5), async {
-            tokio::join!(serve(&active, &identity, &mut server), drive)
-        })
-        .await?;
+        let (result, sent) =
+            timeout(Duration::from_secs(5), async { tokio::join!(serve(&active, &mut server), drive) })
+                .await?;
         sent?;
         assert_eq!(result.unwrap_err().to_string(), "overlapping control requests");
         Ok(())

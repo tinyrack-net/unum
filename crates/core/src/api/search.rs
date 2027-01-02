@@ -164,7 +164,7 @@ impl<'a> Window<'a> {
         &mut self,
         db: &Db,
         sql: &'static str,
-    ) -> sqlx::query::Query<'static, sqlx::Any, sqlx::any::AnyArguments> {
+    ) -> sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments> {
         if !self.needle.is_empty() {
             return sqlx::query(sql).bind(db.owner.to_string());
         }
@@ -270,7 +270,7 @@ impl<'a> Window<'a> {
     }
 }
 
-fn project(row: &sqlx::any::AnyRow) -> anyhow::Result<Option<Uuid>> {
+fn project(row: &sqlx::postgres::PgRow) -> anyhow::Result<Option<Uuid>> {
     Ok(row.try_get::<Option<String>, _>("project_id")?.map(|s| s.parse()).transpose()?)
 }
 

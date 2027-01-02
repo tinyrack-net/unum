@@ -3,7 +3,7 @@
 //! versions actually written, and only after commit (including cancellation).
 use super::*;
 use futures::TryStreamExt;
-use sqlx::{AnyConnection, any::AnyRow};
+use sqlx::{PgConnection, postgres::PgRow};
 
 #[derive(Default)]
 pub(super) struct Progress {
@@ -209,7 +209,7 @@ impl Delta {
         self.replace_from.is_some() || self.rows.iter().any(|row| !row.files.is_empty())
     }
 
-    pub async fn write(&self, conn: &mut AnyConnection, owner: Uuid, id: Uuid) -> Result<()> {
+    pub async fn write(&self, conn: &mut PgConnection, owner: Uuid, id: Uuid) -> Result<()> {
         // Commit the grants with exactly the transcript snapshot that supplied them.
         if let Some((source, ids)) = &self.inherited {
             crate::attachments::Attachments::inherit(conn, owner, *source, id, ids).await?;
@@ -302,7 +302,7 @@ impl Delta {
 }
 
 pub(super) async fn range<T: serde::de::DeserializeOwned>(
-    conn: &mut AnyConnection,
+    conn: &mut PgConnection,
     owner: Uuid,
     id: Uuid,
     stream: &str,
@@ -319,11 +319,7 @@ pub(super) async fn range<T: serde::de::DeserializeOwned>(
     Ok(result)
 }
 
-pub(super) async fn decode(
-    conn: &mut AnyConnection,
-    owner: Uuid,
-    row: &AnyRow,
-) -> Result<(Stored, Progress)> {
+pub(super) async fn decode(conn: &mut PgConnection, owner: Uuid, row: &PgRow) -> Result<(Stored, Progress)> {
     let mut stored = stored_from(row)?;
     let mut progress = Progress::default();
     let history: i64 = row.try_get("history_count")?;
@@ -506,7 +502,7 @@ impl DisplayPage {
     }
     async fn prepend(
         &mut self,
-        conn: &mut AnyConnection,
+        conn: &mut PgConnection,
         owner: Uuid,
         id: Uuid,
         mut end: usize,
@@ -564,7 +560,7 @@ pub(crate) fn lazy_tail(items: &[TranscriptItem], base: usize, limit: usize) -> 
     (start.saturating_sub(base), items)
 }
 
-async fn boundary(conn: &mut AnyConnection, owner: Uuid, id: Uuid, target: usize) -> Result<(usize, usize)> {
+async fn boundary(conn: &mut PgConnection, owner: Uuid, id: Uuid, target: usize) -> Result<(usize, usize)> {
     let row=sqlx::query("SELECT position,turn_number FROM conversation_entries WHERE conversation_id=$1 AND owner_id=$3 AND turn_number IS NOT NULL AND position<=$2 ORDER BY position DESC LIMIT 1")
         .bind(id.to_string()).bind(target as i64).bind(owner.to_string()).fetch_optional(conn).await?;
     match row {
@@ -1210,18 +1206,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn migration_moves_json_arrays_into_indexed_entries() -> Result<()> {
-        check_entries_upgrade(&unum_test_db::fresh().await?).await
+    async fn restart_preserves_indexed_entries() -> Result<()> {
+        check_entries_restart(&unum_test_db::fresh().await?).await
     }
 
     #[tokio::test]
     #[ignore = "requires an empty disposable PostgreSQL database (run scripts/test-migrations)"]
-    async fn postgres_entries_upgrade() -> Result<()> {
-        check_entries_upgrade(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
+    async fn postgres_entries_restart() -> Result<()> {
+        check_entries_restart(&std::env::var("UNUM_TEST_POSTGRES_URL")?).await
     }
 
-    async fn check_entries_upgrade(url: &str) -> Result<()> {
-        let db = Db::connect_until(url, 32).await?;
+    async fn check_entries_restart(url: &str) -> Result<()> {
+        let db = Db::connect(url).await?;
         let special = "한글 日本語 🦀\n\t\0 vs \\u0000";
         let mut items = vec![TranscriptItem::Tool {
             id: Uuid::new_v4(),
@@ -1256,27 +1252,24 @@ mod tests {
         }
         let history =
             vec![Message::user(special), Message::assistant("a"), Message::user("b"), Message::user("c")];
-        let (legacy, empty, current) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        for (id, history, items) in [
-            (legacy, serde_json::to_string(&history)?, serde_json::to_string(&items)?),
-            (empty, "[]".into(), "[]".into()),
-        ] {
-            sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items) VALUES ($1,'legacy',1,1,$2,$3)")
-                .bind(id.to_string()).bind(history).bind(items).execute(&db.pool).await?;
-        }
+        let initial = Conversations::load(db.clone()).await?;
+        let stored = initial.create("stored", None).await?;
+        let saved_id = stored.id;
+        let empty = initial.create("empty", None).await?.id;
         for file in [&a, &b, &sent] {
-            sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at) VALUES($1,$2,$3,'text/plain',1,1)")
-                .bind(file.id.to_string()).bind(legacy.to_string()).bind(&file.name).execute(&db.pool).await?;
+            sqlx::query("INSERT INTO attachments(id,conversation_id,name,mime,size,created_at,owner_id) VALUES($1,$2,$3,'text/plain',1,1,$4)")
+                .bind(file.id.to_string()).bind(saved_id.to_string()).bind(&file.name).bind(db.owner.to_string()).execute(&db.pool).await?;
         }
-        // Rows already in entry form keep their counts and entries.
-        sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,history,items,history_count,item_count) VALUES ($1,'current',1,1,'[]','[]',0,1)")
-            .bind(current.to_string()).execute(&db.pool).await?;
-        sqlx::query(r#"INSERT INTO conversation_entries(conversation_id,stream,position,payload,turn_number) VALUES ($1,'items',0,'{"type":"user","text":"kept"}',0)"#)
-            .bind(current.to_string()).execute(&db.pool).await?;
+        stored.with(|st| {
+            st.stored.history = history.clone();
+            st.stored.items = items.clone();
+        });
+        stored.persist().await?;
+        drop(stored);
+        drop(initial);
+        let saved_rows = rows(&db, saved_id).await?;
         db.migrate().await?;
-        let migrated = rows(&db, legacy).await?;
-        db.migrate().await?;
-        assert_eq!(rows(&db, legacy).await?, migrated);
+        assert_eq!(rows(&db, saved_id).await?, saved_rows);
 
         // The same items written by the current save path produce identical rows.
         let chats = Conversations::load(db.clone()).await?;
@@ -1286,24 +1279,23 @@ mod tests {
             st.stored.items = items.clone();
         });
         reference.persist().await?;
-        assert_eq!(rows(&db, legacy).await?, rows(&db, reference.id).await?);
+        assert_eq!(rows(&db, saved_id).await?, rows(&db, reference.id).await?);
         assert_eq!(rows(&db, empty).await?, vec![]);
-        assert_eq!(rows(&db, current).await?.len(), 1);
         let counts = sqlx::query("SELECT history_count,item_count FROM conversations WHERE id=$1")
-            .bind(legacy.to_string())
+            .bind(saved_id.to_string())
             .fetch_one(&db.pool)
             .await?;
         assert_eq!((counts.try_get::<i64, _>(0)?, counts.try_get::<i64, _>(1)?), (4, items.len() as i64));
         assert!(sqlx::query("INSERT INTO conversations(id,title,created_at,updated_at,item_count) VALUES ('x','x',1,1,NULL)").execute(&db.pool).await.is_err());
         assert!(sqlx::query("SELECT items FROM conversations").execute(&db.pool).await.is_err());
 
-        let c = chats.get(legacy).await?.unwrap();
+        let c = chats.get(saved_id).await?.unwrap();
         assert_eq!(c.active_history().1, "checkpoint");
         assert_eq!(c.active_history().2.len(), 1);
         assert_eq!(chats.get(empty).await?.unwrap().open().items.len(), 0);
         let mut tail = c.open_socket(Window::Turns).await?;
         while tail.item_start > 0 {
-            let mut page = chats.transcript(legacy, tail.item_start, 50).await?.unwrap();
+            let mut page = chats.transcript(saved_id, tail.item_start, 50).await?.unwrap();
             assert_eq!(page.turn_start + users(&page.items), tail.turn_start);
             tail.item_start = page.item_start;
             tail.turn_start = page.turn_start;
@@ -1312,12 +1304,12 @@ mod tests {
         }
         assert_eq!(serde_json::to_value(tail.items)?, serde_json::to_value(&items)?);
         drop(c);
-        assert!(chats.archive(legacy).await?);
+        assert!(chats.archive(saved_id).await?);
         assert_eq!(
-            serde_json::to_value(chats.archived_items(legacy).await?.unwrap())?,
+            serde_json::to_value(chats.archived_items(saved_id).await?.unwrap())?,
             serde_json::to_value(&items)?
         );
-        assert!(chats.restore(legacy).await?);
+        assert!(chats.restore(saved_id).await?);
         // Corrupt an unrelated position: a cold page must not decode the prefix.
         sqlx::query("UPDATE conversation_entries SET payload='bad' WHERE stream='items' AND position=0")
             .execute(&db.pool)
@@ -1332,17 +1324,17 @@ mod tests {
         db.migrate().await?;
         let files =
             crate::attachments::Attachments::new(db.clone(), Arc::new(object_store::memory::InMemory::new()));
-        assert_eq!(files.gallery(legacy).await?, vec![b, a, sent]);
+        assert_eq!(files.gallery(saved_id).await?, vec![b, a, sent]);
         assert!(files.gallery(reference.id).await?.is_empty());
-        assert!(files.scoped(Uuid::new_v4()).gallery(legacy).await?.is_empty());
-        let (start, page) = chats.item_page(legacy, usize::MAX, 2).await?.unwrap();
+        assert!(files.scoped(Uuid::new_v4()).gallery(saved_id).await?.is_empty());
+        let (start, page) = chats.item_page(saved_id, usize::MAX, 2).await?.unwrap();
         assert_eq!(start, items.len() - 2);
         assert_eq!(serde_json::to_value(page)?, serde_json::to_value(&items[items.len() - 2..])?);
-        assert!(chats.item_page(legacy, 0, 5).await?.unwrap().1.is_empty());
-        assert!(chats.delete(legacy).await?);
-        assert!(chats.item_page(legacy, 1, 1).await?.is_none());
-        assert!(rows(&db, legacy).await?.is_empty());
-        assert!(files.gallery(legacy).await?.is_empty());
+        assert!(chats.item_page(saved_id, 0, 5).await?.unwrap().1.is_empty());
+        assert!(chats.delete(saved_id).await?);
+        assert!(chats.item_page(saved_id, 1, 1).await?.is_none());
+        assert!(rows(&db, saved_id).await?.is_empty());
+        assert!(files.gallery(saved_id).await?.is_empty());
         Ok(())
     }
 

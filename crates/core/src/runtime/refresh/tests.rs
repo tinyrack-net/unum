@@ -1,12 +1,12 @@
 use super::*;
 use crate::{policy::Policy, test_app::TestApp};
-use unum_proto::pods::{PodManage, PodPermission, PodRequest};
+use unum_proto::capsules::{CapsuleManage, CapsulePermission, CapsuleRequest};
 
 mod browser;
 
 const NO_BROWSER: Value = Value::Null;
 
-fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
+fn files(body: &str, calls: Value, refresh: Value) -> capsules::Files {
     let mut manifest = json!({"tools":{"collect":{
         "description":"Collect","entry":"collect.js","calls":calls,
         "inputSchema":{"type":"object","properties":{"n":{"type":"number"}},"additionalProperties":false}
@@ -18,7 +18,7 @@ fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
         manifest["refresh"] = refresh;
     }
     let server = "export default {async fetch(r,e){if('storage' in e || 'db' in e)throw Error('unexpected state');return Response.json(r.method==='POST'?Number(await r.text()):null)}}";
-    pods::Files::from([
+    capsules::Files::from([
         ("capsule.json".into(), manifest.to_string()),
         ("collect.js".into(), format!("export default async (args,{{tools}})=>{{{body}}}")),
         ("server.js".into(), server.into()),
@@ -28,8 +28,8 @@ fn files(body: &str, calls: Value, refresh: Value) -> pods::Files {
     ])
 }
 
-fn source(id: &str, files: pods::Files) -> PodSource {
-    PodSource {
+fn source(id: &str, files: capsules::Files) -> CapsuleSource {
+    CapsuleSource {
         id: id.into(),
         title: "Demo".into(),
         description: None,
@@ -41,12 +41,12 @@ fn source(id: &str, files: pods::Files) -> PodSource {
     }
 }
 
-fn permission(revision: i64, refresh: Option<bool>) -> PodPermission {
-    PodPermission { revision, internet: false, browser: Some(true), personal_data: false, refresh }
+fn permission(revision: i64, refresh: Option<bool>) -> CapsulePermission {
+    CapsulePermission { revision, internet: false, browser: Some(true), personal_data: false, refresh }
 }
 
-async fn summary(r: &Resources, id: &str) -> PodSummary {
-    r.pods().await.unwrap().into_iter().find(|p| p.id == id).unwrap()
+async fn summary(r: &Resources, id: &str) -> CapsuleSummary {
+    r.capsules().await.unwrap().into_iter().find(|p| p.id == id).unwrap()
 }
 
 /// Saves and grants. The capsule is at revision 2.
@@ -56,9 +56,9 @@ async fn granted(app: &UserScope, id: &str, body: &str, calls: Value, refresh: V
     if profile.is_some() {
         refresh["browser"]["profile"] = json!("work");
     }
-    app.runtime.put_pod(source(id, files(body, calls, refresh)), false).await?;
+    app.runtime.put_capsule(source(id, files(body, calls, refresh)), false).await?;
     allow(app, id, profile).await?;
-    app.runtime.set_pod_permission(id, permission(1, Some(true)), &Policy::default()).await
+    app.runtime.set_capsule_permission(id, permission(1, Some(true)), &Policy::default()).await
 }
 
 async fn allow(app: &UserScope, id: &str, profile: Option<String>) -> Result<()> {
@@ -171,7 +171,7 @@ async fn an_invalid_refresh_is_refused_on_save_but_never_hides_tools() -> Result
     let test = TestApp::new().await?;
     let r = &test.app.runtime;
     let bad = files("", json!([]), json!({"tool":"missing"}));
-    assert!(r.put_pod(source("site", bad.clone()), false).await.is_err());
+    assert!(r.put_capsule(source("site", bad.clone()), false).await.is_err());
     r.manage("capsule_create", &json!({"capsule":"auto"})).await?;
     for path in ["collect.js", "capsule.json"] {
         r.manage("capsule_write", &json!({"capsule":"auto","path":path,"content":bad[path]})).await?;
@@ -210,7 +210,7 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
     let profile = first_profile(app).await;
     let refresh = json!({"tool":"collect","minIntervalSeconds":5,"browser":{"profile":"work","origins":["https://a.test"]}});
     let src = source("site", files("", json!(["capsule__lib__get", "browser_open"]), refresh));
-    assert!(!r.put_pod(src, false).await?.refresh);
+    assert!(!r.put_capsule(src, false).await?.refresh);
     allow(app, "site", Some(profile.to_string())).await?;
     let card = summary(r, "site").await;
     let request = card.refresh_request.unwrap();
@@ -241,7 +241,7 @@ async fn refresh_inherits_capabilities_and_pins_the_current_source() -> Result<(
     policy.rules = BTreeMap::from([("fetch".into(), Decision::Deny)]);
     app.store.set_policy(policy).await?;
     assert!(summary(r, "site").await.refresh);
-    assert!(r.put_pod(r.pod_source("site").await?, false).await?.refresh);
+    assert!(r.put_capsule(r.capsule_source("site").await?, false).await?.refresh);
     assert!(r.refresh_approval("site", 1).await.is_err_and(|e| e.is::<Changed>()));
     Ok(())
 }
@@ -295,13 +295,13 @@ async fn runs_unlisted_without_a_model_and_respects_the_interval() -> Result<()>
     let latest = finished(app, "site", 2).await;
     // A source edit forgets the result but not the last success. Deletion does.
     let r = &app.runtime;
-    let mut changed = r.pod_source("site").await?;
+    let mut changed = r.capsule_source("site").await?;
     changed.files.insert("note.js".into(), "// new".into());
-    r.put_pod(changed, false).await?;
-    r.set_pod_permission("site", permission(3, Some(true)), &Policy::default()).await?;
+    r.put_capsule(changed, false).await?;
+    r.set_capsule_permission("site", permission(3, Some(true)), &Policy::default()).await?;
     let edited = status(app, "site", 4).await?;
     assert_eq!((edited.state, edited.last_success_at), (RefreshState::Idle, latest.finished_at));
-    r.manage_pod("site", PodManage::Delete { revision: 4 }, false).await?;
+    r.manage_capsule("site", CapsuleManage::Delete { revision: 4 }, false).await?;
     assert!(r.refresh_finished("site").is_none());
     assert!(
         sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.capsule_refreshes') IS NULL")
@@ -329,13 +329,13 @@ async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
     let policy = Policy::default();
     // Turning the permission off.
     start(app, "site", 2, true).await?;
-    r.set_pod_permission("site", permission(2, Some(false)), &policy).await?;
+    r.set_capsule_permission("site", permission(2, Some(false)), &policy).await?;
     idle(app, "site").await;
     // Editing the source. The next start does not join the old run.
-    r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
+    r.set_capsule_permission("site", permission(3, Some(true)), &policy).await?;
     let old = start(app, "site", 4, true).await?;
-    r.put_pod(r.pod_source("site").await?, false).await?;
-    r.set_pod_permission("site", permission(5, Some(true)), &policy).await?;
+    r.put_capsule(r.capsule_source("site").await?, false).await?;
+    r.set_capsule_permission("site", permission(5, Some(true)), &policy).await?;
     let new = start(app, "site", 6, true).await?;
     assert_ne!(old.run, new.run);
     // Suspending the account, even briefly.
@@ -344,7 +344,7 @@ async fn one_run_at_a_time_and_every_revocation_stops_it() -> Result<()> {
     idle(app, "site").await;
     assert_eq!(status(app, "site", 6).await?.state, RefreshState::Cancelled);
     start(app, "site", 6, true).await?;
-    r.manage_pod("site", PodManage::Delete { revision: 6 }, false).await?;
+    r.manage_capsule("site", CapsuleManage::Delete { revision: 6 }, false).await?;
     idle(app, "site").await;
     assert!(status(app, "site", 6).await.unwrap_err().is::<Changed>());
     assert!(r.refresh_finished("site").is_none());
@@ -469,8 +469,8 @@ async fn login_required_only_links_to_approved_sites() -> Result<()> {
     Ok(())
 }
 
-fn request(method: &str, body: Option<&str>) -> PodRequest {
-    PodRequest {
+fn request(method: &str, body: Option<&str>) -> CapsuleRequest {
+    CapsuleRequest {
         method: method.into(),
         path: "/api/n".into(),
         body: body.map(Into::into),
@@ -480,23 +480,32 @@ fn request(method: &str, body: Option<&str>) -> PodRequest {
 
 #[tokio::test]
 async fn stateless_requests_and_refresh_do_not_conflict() -> Result<()> {
-    use unum_proto::pods::PodHttpInput;
+    use unum_proto::capsules::CapsuleHttpInput;
     let test = TestApp::new().await?;
     let app = &test.app;
     let r = &app.runtime;
     granted(app, "site", COUNT, json!([]), minimal()).await?;
     let call = |id: &'static str, request| {
-        r.pod_http(app, id, PodHttpInput { revision: 2, request }, pods::Access::Browser)
+        r.capsule_http(app, id, CapsuleHttpInput { revision: 2, request }, capsules::Access::Browser)
     };
     start(app, "site", 2, true).await?;
     assert_eq!(finished(app, "site", 2).await.state, RefreshState::Succeeded);
     assert_eq!(call("site", request("POST", Some("7"))).await?.response.body, "7");
     assert_eq!(call("site", request("GET", None)).await?.response.body, "null");
-    let external = || PodRequest { path: "https://127.0.0.1/".into(), ..request("GET", None) };
-    r.set_pod_permission("site", PodPermission { internet: true, ..permission(2, None) }, &Policy::default())
-        .await?;
+    let external = || CapsuleRequest { path: "https://127.0.0.1/".into(), ..request("GET", None) };
+    r.set_capsule_permission(
+        "site",
+        CapsulePermission { internet: true, ..permission(2, None) },
+        &Policy::default(),
+    )
+    .await?;
     let fetch = |revision| {
-        r.pod_http(app, "site", PodHttpInput { revision, request: external() }, pods::Access::Browser)
+        r.capsule_http(
+            app,
+            "site",
+            CapsuleHttpInput { revision, request: external() },
+            capsules::Access::Browser,
+        )
     };
     assert!(fetch(2).await.unwrap_err().is::<Changed>());
     assert!(fetch(3).await.unwrap_err().to_string().contains("network not permitted"));
@@ -553,8 +562,8 @@ async fn waits_for_a_sign_in_that_is_still_being_saved() -> Result<()> {
 async fn http_contract() -> Result<()> {
     let test = TestApp::new().await?;
     let app = &test.app;
-    app.runtime.put_pod(source("site", files(COUNT, json!([]), minimal())), false).await?;
-    app.runtime.put_pod(source("plain", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    app.runtime.put_capsule(source("site", files(COUNT, json!([]), minimal())), false).await?;
+    app.runtime.put_capsule(source("plain", files(COUNT, json!([]), NO_BROWSER)), false).await?;
     let (_, token) = test.root.store.create_session("test", None).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -620,11 +629,11 @@ async fn http_contract() -> Result<()> {
     assert_eq!(direct("&capsule=web&revision=2", &work).await, 403);
     // Accepted; this server has no browser.
     assert_eq!(direct("&capsule=web&revision=2", &id).await, 503);
-    app.runtime.set_pod_permission("web", permission(2, Some(false)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission("web", permission(2, Some(false)), &Policy::default()).await?;
     // Old clients can no longer use the refresh bit to override global Allow.
     assert_eq!(direct("&capsule=web&revision=3", &id).await, 503);
     // The routes that rename and delete a profile tell open refreshes about it.
-    app.runtime.set_pod_permission("web", permission(3, Some(true)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission("web", permission(3, Some(true)), &Policy::default()).await?;
     let profile = format!("http://{address}/api/browser/profiles/{first}");
     let labels = json!({"name":"Home","description":"","previous_name":"Browser","previous_description":""});
     assert_eq!(send(http.put(&profile).json(&labels)).await.status(), 204);
@@ -682,24 +691,24 @@ async fn consent_follows_the_profile_id_not_its_name() -> Result<()> {
     assert!(start(app, "site", 2, true).await.unwrap_err().is::<NotGranted>());
     assert!(r.refresh_approval("site", 2).await.is_err_and(|e| e.is::<NotGranted>()));
     // Nor can it be granted while the profile does not resolve.
-    assert!(r.set_pod_permission("site", permission(2, Some(true)), &policy).await.is_err());
+    assert!(r.set_capsule_permission("site", permission(2, Some(true)), &policy).await.is_err());
     assert_eq!(summary(r, "site").await.revision, 2);
 
     // A valid replacement inherits Allow but gets a new execution digest.
-    let mut changed = r.pod_source("site").await?;
+    let mut changed = r.capsule_source("site").await?;
     let alias = json!({"tool":"collect","browser":{"profile":"work","origins":["https://a.test"]}});
     changed.files = files(COUNT, json!([]), alias.clone());
-    assert!(!r.put_pod(changed, false).await?.refresh);
+    assert!(!r.put_capsule(changed, false).await?.refresh);
     allow(app, "site", Some(again.to_string())).await?;
-    r.set_pod_permission("site", permission(3, Some(true)), &policy).await?;
+    r.set_capsule_permission("site", permission(3, Some(true)), &policy).await?;
     assert_ne!(r.refresh_digest("site", 4).await?, digest);
     // Another account's profile ID is as unknown as a deleted one.
     let theirs = app.browsers.scoped(Uuid::new_v4());
     let foreign = theirs.profile_settings(&app.vault).await?[0].id;
-    let bad = r.put_pod(source("foreign", files(COUNT, json!([]), alias)), false).await?;
+    let bad = r.put_capsule(source("foreign", files(COUNT, json!([]), alias)), false).await?;
     assert_eq!(bad.refresh_request.unwrap().profile_name, None);
     assert!(allow(app, "foreign", Some(foreign.to_string())).await.is_err());
-    assert!(r.set_pod_permission("foreign", permission(1, Some(true)), &policy).await.is_err());
+    assert!(r.set_capsule_permission("foreign", permission(1, Some(true)), &policy).await.is_err());
     Ok(())
 }
 
@@ -727,7 +736,7 @@ async fn browser_refresh_nested_calls_are_independent() -> Result<()> {
     let app = &test.app;
     let profile = first_profile(app).await;
     let refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":["https://a.test"]}});
-    app.runtime.put_pod(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
+    app.runtime.put_capsule(source("inner", files(COUNT, json!([]), NO_BROWSER)), false).await?;
     let calls = json!(["capsule__inner__collect"]);
     let body =
         "await tools.call('capsule__inner__collect',{});await tools.call('capsule__inner__collect',{});";
@@ -800,7 +809,7 @@ async fn nested_resolution_needs_outer_consent_and_interrupts_completion() -> Re
     let test = TestApp::new().await?;
     let (app, r) = (&test.app, &test.app.runtime);
     let profile = first_profile(app).await;
-    r.put_pod(source("inner", files(COUNT, json!(["browser_resolve"]), NO_BROWSER)), false).await?;
+    r.put_capsule(source("inner", files(COUNT, json!(["browser_resolve"]), NO_BROWSER)), false).await?;
     let mut refresh = json!({"tool":"collect","browser":{"profile":profile,"origins":["https://a.test"]}});
     let calls = json!(["capsule__inner__collect"]);
     assert!(r.check_refresh(&source("outer", files("", calls.clone(), refresh.clone()))).await.is_err());
@@ -876,9 +885,9 @@ if(JSON.stringify(rows)!==JSON.stringify([1,"FETCH_TRANSPORT",1]))throw Error("w
     }"#
         .replace("ROOT", &root),
     );
-    app.runtime.put_pod(source("feeds", files), false).await?;
+    app.runtime.put_capsule(source("feeds", files), false).await?;
     allow(app, "feeds", None).await?;
-    app.runtime.set_pod_permission("feeds", permission(1, Some(true)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission("feeds", permission(1, Some(true)), &Policy::default()).await?;
     start(app, "feeds", 2, false).await?;
     let done = finished(app, "feeds", 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
@@ -934,9 +943,9 @@ if(JSON.stringify(rows)!==JSON.stringify([true,true,"FETCH_READ_INTERRUPTED",42]
         .replace("ROOT", &root),
     );
     let id = "large-feeds";
-    app.runtime.put_pod(source(id, files), false).await?;
+    app.runtime.put_capsule(source(id, files), false).await?;
     allow(app, id, None).await?;
-    app.runtime.set_pod_permission(id, permission(1, Some(true)), &Policy::default()).await?;
+    app.runtime.set_capsule_permission(id, permission(1, Some(true)), &Policy::default()).await?;
     start(app, id, 2, false).await?;
     let done = finished(app, id, 2).await;
     assert_eq!(done.state, RefreshState::Succeeded, "{done:?}");
@@ -954,7 +963,7 @@ async fn bridge_stream_large_post_is_bound_to_session() -> Result<()> {
 if('storage' in e || 'db' in e)throw Error('unexpected binding');
         return new Response(new Uint8Array(10*1024*1024+1).fill(255),{headers:{'content-type':'application/octet-stream'}});
     }}"#.into());
-    app.runtime.put_pod(source("bridge", parts), false).await?;
+    app.runtime.put_capsule(source("bridge", parts), false).await?;
     let (_, token) = test.root.store.create_session("bridge", None).await?;
     let (_, other) = test.root.store.create_session("other", None).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

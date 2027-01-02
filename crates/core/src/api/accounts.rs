@@ -4,7 +4,7 @@ use crate::{
     db::Db,
     store::{audit, hash_password},
 };
-use sqlx::{Row, any::AnyRow};
+use sqlx::{Row, postgres::PgRow};
 use unum_proto::client::{
     Account, AccountPatch, CreateAccount, PasswordResetCode, ProfilePatch, ResetPasswordRequest,
 };
@@ -41,7 +41,7 @@ macro_rules! directory {
         )
     };
 }
-fn account(row: AnyRow) -> anyhow::Result<Account> {
+fn account(row: PgRow) -> anyhow::Result<Account> {
     Ok(Account {
         id: Uuid::parse_str(&row.try_get::<String, _>("id")?)?,
         email: row.try_get("email")?,

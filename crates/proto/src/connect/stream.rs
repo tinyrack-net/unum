@@ -38,7 +38,7 @@ impl Kind {
     fn validate(self, id: u32, len: usize) -> Result<(), Error> {
         if (matches!(self, Self::PushRequest | Self::PushReply) != (id == PUSH_ID))
             || (self == Self::PushRequest && !matches!(len, 6 | 7))
-            || (self == Self::PushReply && !matches!(len, 6 | 8 | 11 | 112))
+            || (self == Self::PushReply && !matches!(len, 6 | 8 | 11))
             || id == 0
             || len > MAX_PAYLOAD
             || (matches!(self, Self::Finish | Self::Cancel) && len != 0)
@@ -70,13 +70,6 @@ impl Frame {
         match (self.kind, self.payload.as_slice()) {
             (Kind::PushRequest, b"enable" | b"disable")
             | (Kind::PushReply, b"disabled" | b"unavailable" | b"denied") => Ok(()),
-            (Kind::PushReply, bytes)
-                if bytes.len() == 112
-                    && bytes[..16] != [0; 16]
-                    && bytes[16..80].iter().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) =>
-            {
-                Ok(())
-            }
             (Kind::PushRequest | Kind::PushReply, _) => Err(Error::InvalidHeader),
             _ => Ok(()),
         }
@@ -232,16 +225,25 @@ mod tests {
     }
 
     #[test]
+    fn native_control_rejects_registration_credentials() {
+        let mut payload = vec![255; 112];
+        payload[16..80].fill(b'a');
+        let mut bytes = vec![PushReply as u8];
+        bytes.extend(PUSH_ID.to_be_bytes());
+        bytes.extend(112u32.to_be_bytes());
+        bytes.extend_from_slice(&payload);
+        assert_eq!(Frame { kind: PushReply, id: PUSH_ID, payload }.encode(), Err(Error::InvalidHeader));
+        assert_eq!(Decoder::default().feed(&bytes), Err(Error::InvalidHeader));
+    }
+
+    #[test]
     fn native_control_is_closed_and_redacted() {
-        let mut success = vec![255; 112];
-        success[16..80].fill(b'a');
         for (kind, payload) in [
             (PushRequest, &b"enable"[..]),
             (PushRequest, b"disable"),
             (PushReply, b"disabled"),
             (PushReply, b"denied"),
             (PushReply, b"unavailable"),
-            (PushReply, &success),
         ] {
             let mut f = Frame { kind, id: PUSH_ID, payload: payload.to_vec() };
             let mut bytes = f.encode().unwrap();
@@ -253,7 +255,7 @@ mod tests {
                 d.finish().unwrap();
             }
             assert!(!format!("{f:?}").contains("255"));
-            bytes[HEADER + if payload.len() == 112 { 16 } else { 0 }] = b'A';
+            bytes[HEADER] = b'A';
             let mut d = Decoder::default();
             assert_eq!(d.feed(&bytes), Err(Error::InvalidHeader));
             assert_eq!(d.feed(&[]), Err(Error::Closed));

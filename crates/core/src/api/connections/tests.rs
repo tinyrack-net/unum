@@ -130,7 +130,7 @@ impl Server {
         let hub = env_hub::Environments::open(dir.path().join("environments"), None).await.unwrap();
         let (vault, browser) = ::vault::Vault::open(dir.path().join("vault"), None, None).await.unwrap();
         vault.accounts().mock_accounts(up.base.clone());
-        store.migrate_llm().await.unwrap();
+        store.validate_llm().await.unwrap();
         recover(&store, &vault).await.unwrap();
         let accounts = Accounts::load(&store, &auth).await.unwrap();
         let app =

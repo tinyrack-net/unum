@@ -22,11 +22,11 @@ pub(crate) mod access;
 pub(crate) mod catalog;
 mod control;
 pub(crate) use control::{Control, in_execution};
+pub(crate) mod capsules;
 mod database;
 mod exchange;
 mod net;
 mod outgoing;
-pub(crate) mod pods;
 mod project;
 pub(crate) mod refresh;
 mod streams;
@@ -43,7 +43,7 @@ pub struct Resources {
     pub(crate) store: Arc<dyn ObjectStore>,
     db: crate::db::Db,
     refreshes: Arc<refresh::Refreshes>,
-    pub(crate) deliveries: Arc<pods::delivery::Deliveries>,
+    pub(crate) deliveries: Arc<capsules::delivery::Deliveries>,
     /// Names and existence of browser profiles, never their site data.
     profiles: Option<::vault::BrowserVault>,
 }
@@ -373,10 +373,10 @@ pub fn specs() -> Vec<ToolSpec> {
     dry["tool_results"] = json!({"type":"object","additionalProperties":{"type":"array"},"description":"Mock return queues keyed by exact tool name (tool_search for tools.search). One value per call."});
     dry["inputs"] = json!({"type":"object","additionalProperties":string});
     dry["responses"] = json!({"type":"object","additionalProperties":{"type":"object","properties":{"status":{"type":"integer"},"body":string},"required":["status","body"]}});
-    let pod_files =
+    let capsule_files =
         json!({"type":"object","required":["server.js"],"additionalProperties":{"type":"string"}});
-    let pod_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
-    let pod_id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"});
+    let capsule_requests = json!({"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","properties":{"path":string,"method":{"enum":["GET","POST"]},"body":string,"content_type":{"enum":["application/json","text/plain"]}},"required":["method","path"],"additionalProperties":false}});
+    let capsule_id = json!({"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"});
     let edits = json!({"type":"array","minItems":1,"maxItems":32,"items":{
         "type":"object","additionalProperties":false,"required":["path","oldText","newText"],
         "properties":{"path":{"type":"string","minLength":1,"maxLength":200},"oldText":{"type":"string","minLength":1},"newText":string}
@@ -442,26 +442,26 @@ pub fn specs() -> Vec<ToolSpec> {
         (
             "Save a capsule view under tool policy. Browser execution follows capsule permissions. Optional capsule.json declares stateless tools; declared tools are available under normal tool policy. For existing revisions prefer edits [{path,oldText,newText}] (unique literal, sequential, title optional); changes replaces named files, null deletes. files replaces ALL files. Split frontend with relative script src and stylesheet link href in app.html. files: server.js (Workers fetch handler), public/app.html (body), app.css and app.js under public/; frontend fetch('/api/...'). Backend and tools are stateless. Run permits JavaScript; declare shared permissions in capsule.json for tools, credential aliases and network origins: HTTP(S) GET via fetch (any response MIME; text(), json() or binary:true with bytes()); frontend also supports pinned classic CDN script src and stylesheet link href in app.html before app.js. Owner-approved tools via backend env.UNUM.search(query) and env.UNUM.call(name,args). Writes require POST; never forward arbitrary tools from the frontend. Source edits retain policy settings.",
             json!({
-                "capsule":pod_id,
+                "capsule":capsule_id,
                 "title":{"type":"string","minLength":1,"maxLength":100},
                 "description":{"type":"string","maxLength":120,"description":"Card text. Omit card fields to retain them; empty string clears."},
-                "icon":{"type":"string","enum":pods::ICONS},
-                "color":{"type":"string","enum":pods::COLORS},
+                "icon":{"type":"string","enum":capsules::ICONS},
+                "color":{"type":"string","enum":capsules::COLORS},
                 "revision":{"type":"integer","minimum":0,"description":"0 for new; exact current revision for edits"},
                 "edits":edits,
                 "changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},
-                "files":pod_files,"code":{"type":"string","minLength":1,"description":"Complete ES module"}
+                "files":capsule_files,"code":{"type":"string","minLength":1,"description":"Complete ES module"}
             }),
             vec!["capsule", "revision"],
         ),
         (
             "Test unsaved Capsule code or files (same as capsule_save) without grants or persistent state. Returns initial HTML followed by views for up to five simulated form submissions. Empty fields reopen read-only. For files, use requests instead of steps for ordered HTTP responses. No installed Capsule or user data is accessed.",
-            json!({"files":pod_files,"requests":pod_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
+            json!({"files":capsule_files,"requests":capsule_requests,"code":{"type":"string","minLength":1},"steps":{"type":"array","maxItems":5,"items":{"type":"object","additionalProperties":{"type":"string"}}}}),
             vec![],
         ),
         (
             "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Synthetic requests run independently. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
-            json!({"edits":edits,"actions":actions,"capsule":pod_id,"revision":{"type":"integer","minimum":1},"files":pod_files,"changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},"requests":pod_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
+            json!({"edits":edits,"actions":actions,"capsule":capsule_id,"revision":{"type":"integer","minimum":1},"files":capsule_files,"changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},"requests":capsule_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
     ];
@@ -522,7 +522,13 @@ async fn allowed(turn: &Turn<'_>, name: &str) -> Result<Decision> {
 // Request cards are also stored in the chat transcript. Limit the serialized
 // addition (including JSON escapes), not the sum of source text lengths. Never
 // show a truncated tree as if files were removed. Fall back to the original call.
-fn attach_review(card: &mut Value, title: &str, before: &pods::Files, after: &pods::Files, comparison: bool) {
+fn attach_review(
+    card: &mut Value,
+    title: &str,
+    before: &capsules::Files,
+    after: &capsules::Files,
+    comparison: bool,
+) {
     let review = json!({"title":title,"before":before,"after":after,"comparison":comparison});
     if review.to_string().len() <= 576 * 1024 {
         card["review"] = review;
@@ -531,9 +537,9 @@ fn attach_review(card: &mut Value, title: &str, before: &pods::Files, after: &po
 
 #[test]
 fn review_limit_counts_escaped_bytes_and_never_truncates() {
-    let files = pods::Files::from([("a.js".into(), "\u{0001}".repeat(120 * 1024))]);
+    let files = capsules::Files::from([("a.js".into(), "\u{0001}".repeat(120 * 1024))]);
     let mut card = json!({"path":"a.js"});
-    attach_review(&mut card, "demo", &files, &pods::Files::new(), true);
+    attach_review(&mut card, "demo", &files, &capsules::Files::new(), true);
     assert_eq!(card, json!({"path":"a.js"}));
 }
 
@@ -629,7 +635,7 @@ async fn approve_origin(
     turn: &Turn<'_>,
     host: &mut CodeHost<'_>,
     p: &policy::Policy,
-    a: &unum_proto::pods::CapsuleAccess,
+    a: &unum_proto::capsules::CapsuleAccess,
     origin: &str,
     operation: &str,
 ) -> Result<()> {
@@ -844,7 +850,7 @@ pub(crate) async fn call(
         if id.is_some() {
             ask |= requires_approval("capsule_read", read_policy(&current, id))?;
         }
-        ask |= pods::capture::check(turn, args).await?;
+        ask |= capsules::capture::check(turn, args).await?;
         let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
         let mut approval = approval_card(args);
         let fields = approval.as_object_mut().context("expected capture arguments")?;
@@ -852,18 +858,21 @@ pub(crate) async fn call(
         if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
             fields.insert("capture_device".into(), json!(target.name));
         }
-        let (title, before, files) = pods::capture::prepare(turn, args).await?;
+        let (title, before, files) = capsules::capture::prepare(turn, args).await?;
         if ask {
             attach_review(&mut approval, &title, &before, &files, !before.is_empty());
             approve(turn, name, approval).await?;
         }
         ensure!(turn.current_policy().await? == current, "Permissions changed; request the tool again");
-        return Ok(pods::capture::run(host, turn, args, renderer, files).await?.to_string());
+        return Ok(capsules::capture::run(host, turn, args, renderer, files).await?.to_string());
     }
     // Filter blocked IDs before publishing either listing. Ask once for the exact snapshot.
     if name == "capsule_list" {
-        let mut items =
-            if args["library"] == true { json!(r.pods().await?) } else { json!(r.capsule_names().await?) };
+        let mut items = if args["library"] == true {
+            json!(r.capsules().await?)
+        } else {
+            json!(r.capsule_names().await?)
+        };
         items.as_array_mut().context("invalid capsule listing")?.retain(|item| {
             let Some(id) = item.as_str().or_else(|| item["id"].as_str()) else { return false };
             let decision = capsule_operation(&current, name, args, Some(id), false);
@@ -909,7 +918,7 @@ pub(crate) async fn call(
         if turn.conv.capsule_edit_allowed(&grant, current.revision, revision, &epoch) {
             // A full replacement can implicitly remove files. Keep deletions separate.
             ask &= save.as_ref().is_some_and(|(source, before, _)| {
-                let after = pods::source_files(source);
+                let after = capsules::source_files(source);
                 before.keys().any(|path| !after.contains_key(path))
             });
         }
@@ -939,7 +948,7 @@ pub(crate) async fn call(
     } else if let Some(card) = &mut card {
         if let Some((source, before, _)) = &save {
             if source.revision == 0 || readable {
-                let after = pods::source_files(source);
+                let after = capsules::source_files(source);
                 attach_review(card, &source.title, before, &after, source.revision != 0);
                 if card.get("review").is_none() {
                     card["deleted_files"] =
@@ -950,7 +959,7 @@ pub(crate) async fn call(
             attach_review(
                 card,
                 field(args, "capsule")?,
-                &pods::Files::new(),
+                &capsules::Files::new(),
                 &project::initial_files(),
                 false,
             );
@@ -967,12 +976,12 @@ pub(crate) async fn call(
         "capsule_delete" => {
             let id = field(args, "capsule")?;
             let revision = args["revision"].as_i64().filter(|v| *v > 0).context("invalid revision")?;
-            r.manage_pod(id, unum_proto::pods::PodManage::Delete { revision }, false).await?;
+            r.manage_capsule(id, unum_proto::capsules::CapsuleManage::Delete { revision }, false).await?;
             json!({"deleted":id})
         }
         "capsule_create" => r.create_automation(field(args, "capsule")?, &create_epoch).await?,
-        "capsule_preview" => pods::preview(args, &r.control).await?,
-        "capsule_read" => r.read_pod_files(args).await?,
+        "capsule_preview" => capsules::preview(args, &r.control).await?,
+        "capsule_read" => r.read_capsule_files(args).await?,
         "capsule_save" => {
             let (source, _, epoch) = save.context("missing draft")?;
             json!(r.commit_save(source, execution_consent, epoch.as_deref()).await?)
@@ -1574,7 +1583,7 @@ async fn run(
                 attach_review(
                     &mut card,
                     capsule_name.as_ref().and_then(Value::as_str).context("capsule name")?,
-                    &pods::Files::new(),
+                    &capsules::Files::new(),
                     &files,
                     false,
                 );

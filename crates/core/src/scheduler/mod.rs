@@ -7,14 +7,14 @@ use crate::{UserScope, db::Db};
 use anyhow::{Context, Result, bail, ensure};
 use calendar::Calendar;
 use serde_json::json;
-use sqlx::{Any, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::sync::Arc;
 use unum_proto::schedules::*;
 use uuid::Uuid;
 fn now() -> i64 {
     crate::chat::now() as i64
 }
-fn decode(row: &sqlx::any::AnyRow) -> Result<Definition> {
+fn decode(row: &sqlx::postgres::PgRow) -> Result<Definition> {
     Ok(serde_json::from_str(&row.try_get::<String, _>("definition")?)?)
 }
 pub async fn settings(db: &Db) -> Result<Settings> {
@@ -265,7 +265,7 @@ pub async fn create(db: &Db, d: &Definition, next: i64) -> Result<Uuid> {
     Ok(id)
 }
 async fn enqueue(
-    tx: &mut Transaction<'_, Any>,
+    tx: &mut Transaction<'_, Postgres>,
     task: (&str, i64),
     d: &Definition,
     at: i64,
@@ -536,7 +536,7 @@ async fn recover(db: &Db) -> Result<()> {
     }
     Ok(())
 }
-async fn queued(db: &Db) -> Result<Option<sqlx::any::AnyRow>> {
+async fn queued(db: &Db) -> Result<Option<sqlx::postgres::PgRow>> {
     Ok(sqlx::query(
         "SELECT r.* FROM scheduled_runs r JOIN accounts a ON a.id=r.owner_id \
          LEFT JOIN scheduler_settings s ON s.owner_id=r.owner_id \

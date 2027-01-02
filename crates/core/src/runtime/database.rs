@@ -42,10 +42,10 @@ async fn metadata_preserves_automation_identity() -> Result<()> {
     let change = serde_json::from_value(
         json!({"op":"metadata","title":"Demo","description":"test","icon":"book","color":"blue","revision":1}),
     )?;
-    let card = r.manage_pod(id, change, false).await?.unwrap();
+    let card = r.manage_capsule(id, change, false).await?.unwrap();
     assert_eq!(card.id, id);
     assert_eq!(r.capsule_info(id).await?["source_id"], digest);
-    assert_eq!(r.pod_revision(id, 2).await?.icon.as_deref(), Some("book"));
+    assert_eq!(r.capsule_revision(id, 2).await?.icon.as_deref(), Some("book"));
     assert_eq!(r.capsule_names().await?, [id]);
     Ok(())
 }
@@ -135,43 +135,6 @@ async fn settings_sources_are_atomic_and_cannot_edit_grants() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-#[tokio::test]
-async fn migration_preserves_both_sides_of_a_name_collision() -> Result<()> {
-    let db = crate::db::Db::connect_until(&unum_test_db::fresh().await?, 29).await?;
-    let mut pool_conn = db.pool.acquire().await?;
-    let conn = &mut *pool_conn;
-    sqlx::raw_sql(r#"INSERT INTO capsules(name,generation,storage) VALUES('x','stamp','{"old":1}');
-    INSERT INTO capsule_files VALUES('x','lib.js','한글');
-    INSERT INTO pod_ids VALUES('x');
-    INSERT INTO pods(id,title,code,revision,storage,db_image,browser) VALUES('x','view','code',2,'{"view":1}','base64',1);
-    INSERT INTO pod_history VALUES('x',1,'original','first','{}');"#).execute(&mut *conn).await?;
-    sqlx::query("INSERT INTO capsule_imports VALUES ('old')").execute(&mut *conn).await?;
-    drop(pool_conn);
-    db.migrate_until(65).await?;
-    let mut pool_conn = db.pool.acquire().await?;
-    let conn = &mut *pool_conn;
-    for query in [
-        "SELECT DISTINCT owner_id FROM capsule_projects",
-        "SELECT DISTINCT owner_id FROM capsule_history",
-        "SELECT DISTINCT owner_id FROM capsule_ids",
-        "SELECT DISTINCT owner_id FROM capsule_imports",
-    ] {
-        let owners: Vec<String> = sqlx::query_scalar(query).fetch_all(&mut *conn).await?;
-        assert_eq!(owners, [crate::PRIMARY.to_string()]);
-    }
-    let row = sqlx::query("SELECT * FROM capsule_projects WHERE id='x' AND has_view=0")
-        .fetch_one(&mut *conn)
-        .await?;
-    assert_eq!(row.get::<String, _>("storage"), r#"{"old":1}"#);
-    assert!(row.try_get::<i64, _>("agent_tools").is_err());
-    assert_eq!(row.get::<String, _>("description"), "");
-    assert_eq!(serde_json::from_str::<Value>(&row.get::<String, _>("files"))?["lib.js"], "한글");
-    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM capsule_projects p JOIN capsule_history h ON p.owner_id=h.owner_id AND p.id=h.id WHERE p.has_view=1 AND p.id<>'x' AND p.browser=0 AND p.db_image='base64' AND h.code='first' AND h.icon='' AND p.color=''").fetch_one(&mut *conn).await?;
-    assert_eq!(count, 1);
-    Ok(())
-}
-
 pub(super) struct Snapshot {
     pub files: BTreeMap<String, String>,
     pub epoch: String,
@@ -179,11 +142,6 @@ pub(super) struct Snapshot {
     pub stamp: String,
     pub revision: i64,
     pub has_view: bool,
-}
-impl Snapshot {
-    pub fn legacy(&self) -> Result<Script> {
-        Ok(serde_json::from_str(self.files.get("script.json").context("missing legacy script")?)?)
-    }
 }
 impl Resources {
     pub async fn capsule_names(&self) -> Result<Vec<String>> {
@@ -198,8 +156,7 @@ impl Resources {
         Ok(())
     }
     pub(crate) async fn schedulable_capsules(&self) -> Result<Vec<String>> {
-        // Include legacy automations, but never offer a view-only project as a task.
-        Ok(self.tool_pods().await?.into_iter().map(|p| p.id).collect())
+        Ok(self.tool_capsules().await?.into_iter().map(|p| p.id).collect())
     }
     // A single statement gives both backends a consistent snapshot, without holding
     // a database connection while waiting for approval or executing JavaScript.
@@ -217,7 +174,7 @@ impl Resources {
     pub async fn capsule_info(&self, name: &str) -> Result<Value> {
         let s = self.snapshot(name).await?;
         Ok(
-            json!({"name":name,"has_view":s.has_view,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"script":if s.files.contains_key("capsule.json"){None}else{s.legacy().ok()},"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files}),
+            json!({"name":name,"has_view":s.has_view,"revision":s.revision,"source_id":script_digest(&json!(s.files)),"paths":s.files.keys().collect::<Vec<_>>(),"manifest":s.files.get("capsule.json").and_then(|src|serde_json::from_str::<Value>(src).ok()),"files":s.files}),
         )
     }
     pub async fn remove_capsule(&self, name: &str) -> Result<()> {

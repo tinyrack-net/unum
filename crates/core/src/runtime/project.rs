@@ -71,9 +71,6 @@ pub(super) struct Review {
 }
 impl Snapshot {
     pub(super) fn digest(&self, tool: Option<&str>) -> Result<String> {
-        if tool.is_none() && !self.files.contains_key("capsule.json") && self.files.len() == 1 {
-            return Ok(script_digest(&json!(self.legacy()?)));
-        }
         Ok(script_digest(&json!([tool, self.files])))
     }
 }
@@ -136,11 +133,7 @@ pub(super) fn definition(files: &BTreeMap<String, String>, name: &str, value: Va
 }
 impl Snapshot {
     pub(super) fn script(&self, tool: Option<&str>, args: &Value, validate: bool) -> Result<Script> {
-        let Some(tool) = tool else {
-            ensure!(!self.files.contains_key("capsule.json"), "select a capsule tool");
-            ensure!(!self.has_view, "no capsule tool declared");
-            return self.legacy();
-        };
+        let tool = tool.context("select a capsule tool")?;
         let d = definition(
             &self.files,
             tool,
@@ -233,28 +226,20 @@ impl Resources {
             "capsule changed; read again"
         );
         let mut files = req.files;
-        if let Some(src) = s.files.get("capsule.json") {
-            ensure!(!files.contains_key("capsule.json"), "read-only manifest");
-            files.insert("capsule.json".into(), src.clone());
-            for p in files.keys() {
-                ensure!(
-                    path(p)? == p && !p.match_indices('/').any(|(i, _)| files.contains_key(&p[..i])),
-                    "invalid file path {p}"
-                );
-            }
-            s.files = files;
-            check_sources(&s.files)?;
-            // Check every entry point in disposable workers, before acquiring a write lock.
-            let result = s.validate(self).await?;
-            ensure!(result["ok"] == true, "{}", result["errors"]);
-        } else {
-            let mut script = s.legacy()?;
-            ensure!(files.len() == 2, "expected code and tests");
-            script.code = files.remove("index.js").context("missing index.js")?;
-            script.tests = files.remove("tests.js").context("missing tests.js")?;
-            s.files.insert("script.json".into(), serde_json::to_string(&script)?);
-            check_sources(&s.files)?;
+        let src = s.files.get("capsule.json").context("missing capsule.json")?;
+        ensure!(!files.contains_key("capsule.json"), "read-only manifest");
+        files.insert("capsule.json".into(), src.clone());
+        for p in files.keys() {
+            ensure!(
+                path(p)? == p && !p.match_indices('/').any(|(i, _)| files.contains_key(&p[..i])),
+                "invalid file path {p}"
+            );
         }
+        s.files = files;
+        check_sources(&s.files)?;
+        // Check every entry point in disposable workers, before acquiring a write lock.
+        let result = s.validate(self).await?;
+        ensure!(result["ok"] == true, "{}", result["errors"]);
         self.write_automation(name, &s).await
     }
     pub(super) async fn write_automation(&self, name: &str, s: &Snapshot) -> Result<()> {

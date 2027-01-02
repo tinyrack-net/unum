@@ -217,7 +217,7 @@ impl ConversationRepository {
     }
 }
 
-pub(super) fn activity_from(row: &sqlx::any::AnyRow, id: Uuid) -> Result<ConversationActivity> {
+pub(super) fn activity_from(row: &sqlx::postgres::PgRow, id: Uuid) -> Result<ConversationActivity> {
     // The conversation row is authoritative even for activity saved before project attribution.
     let project = row.try_get::<Option<String>, _>("project_id")?.map(|p| p.parse()).transpose()?;
     let Some(data) = row.try_get::<Option<String>, _>("activity")? else {

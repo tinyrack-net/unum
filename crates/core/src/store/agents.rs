@@ -68,7 +68,8 @@ fn same_text(a: &Instructions, b: &Instructions) -> bool {
     (a.enabled, &a.content) == (b.enabled, &b.content)
 }
 
-/// Collections saved before global instructions existed: the default agent's
+/// Stored agent_profiles can omit the global fields (including on first use).
+/// For these collections the default agent's
 /// text becomes the global one, and only agents with the same text and switch inherit
 /// it, so no agent's effective instructions change. This is deterministic and
 /// becomes durable with the next save.
@@ -118,18 +119,19 @@ fn keep_omitted(value: &mut AgentProfiles, current: &AgentProfiles) {
 
 const DEFAULT_DESCRIPTION: &str = "General-purpose agent for everyday tasks.";
 
-fn initial_profiles(instructions: Instructions) -> AgentProfiles {
+fn initial_profiles() -> AgentProfiles {
+    let instructions = Instructions::default();
     let id = Uuid::new_v4();
     AgentProfiles {
         revision: 0,
         default_id: id,
-        global_instructions: None,
+        global_instructions: Some(instructions.clone()),
         agents: vec![AgentProfile {
             id,
             name: "Unum".into(),
             description: DEFAULT_DESCRIPTION.into(),
             instructions: instructions.content,
-            inherit_instructions: None,
+            inherit_instructions: Some(true),
             enabled: instructions.enabled,
             agent_edit: instructions.agent_edit,
             allow_subagent: true,
@@ -150,62 +152,18 @@ pub(crate) fn named_agent<'a>(profiles: &'a AgentProfiles, name: &str) -> Result
 }
 
 impl Store {
-    /// A new storage key distinguishes an upgraded collection with no targets
-    /// from an old installation relying on the implicit worker. Consume the old
-    /// rows atomically; a competing initializer uses the winner's collection.
+    /// Never replace unsupported settings with fresh defaults: doing so could
+    /// discard instructions or turn delegation back on.
     async fn initialize_agents(&self) -> Result<String> {
-        let mut tx = self.db.pool.begin().await?;
-        let previous: Option<String> =
-            sqlx::query_scalar("DELETE FROM settings WHERE owner_id = $1 AND key = 'agents' RETURNING value")
-                .bind(self.db.owner.to_string())
-                .fetch_optional(&mut *tx)
-                .await?;
-        let features: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE owner_id = $1 AND key = 'features'")
-                .bind(self.db.owner.to_string())
-                .fetch_optional(&mut *tx)
-                .await?;
-        let mut enabled = true;
-        if let Some(raw) = features {
-            let mut settings: serde_json::Value = serde_json::from_str(&raw)?;
-            if let Some(old) = settings.as_object_mut().and_then(|v| v.remove("subagents")) {
-                enabled = old["enabled"].as_bool().context("Invalid delegation setting")?;
-                sqlx::query("UPDATE settings SET value = $1 WHERE owner_id = $2 AND key = 'features'")
-                    .bind(settings.to_string())
-                    .bind(self.db.owner.to_string())
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        let mut initial = if let Some(raw) = previous {
-            let mut profiles: AgentProfiles = serde_json::from_str(&raw)?;
-            if enabled && !profiles.agents.iter().any(|a| a.allow_subagent) {
-                let default = profiles
-                    .agents
-                    .iter_mut()
-                    .find(|a| a.id == profiles.default_id)
-                    .context("Missing default agent")?;
-                default.allow_subagent = true;
-                if default.description.trim().is_empty() {
-                    default.description = DEFAULT_DESCRIPTION.into();
-                }
-            }
-            profiles.revision = profiles.revision.checked_add(1).context("Agent revision exhausted")?;
-            profiles
-        } else {
-            let old: Option<String> = sqlx::query_scalar(
-                "DELETE FROM settings WHERE owner_id = $1 AND key = 'instructions' RETURNING value",
-            )
-            .bind(self.db.owner.to_string())
-            .fetch_optional(&mut *tx)
-            .await?;
-            initial_profiles(old.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default())
-        };
-        if !enabled {
-            for agent in &mut initial.agents {
-                agent.allow_subagent = false;
-            }
-        }
+        let unsupported: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE owner_id = $1 AND
+             (key IN ('agents', 'instructions') OR (key = 'features' AND value::jsonb ? 'subagents')))",
+        )
+        .bind(self.db.owner.to_string())
+        .fetch_one(&self.db.pool)
+        .await?;
+        ensure!(!unsupported, "Unsupported agent settings");
+        let initial = initial_profiles();
         validate(&initial)?;
         let raw = serde_json::to_string(&initial)?;
         let result = sqlx::query(
@@ -213,9 +171,8 @@ impl Store {
         )
         .bind(&raw)
         .bind(self.db.owner.to_string())
-        .execute(&mut *tx)
+        .execute(&self.db.pool)
         .await?;
-        tx.commit().await?;
         if result.rows_affected() == 1 {
             // Keep the existing client resource invalidation channel.
             self.db.changed("instructions");
@@ -240,12 +197,12 @@ impl Store {
         Ok((Self::decode_agents(&raw)?, raw))
     }
 
-    // Diagnostics must not initialize or migrate settings on a GET.
+    // Diagnostics must not initialize settings on a GET.
     pub(crate) async fn saved_agents(&self) -> Result<Option<AgentProfiles>> {
         self.agent_snapshot().await?.as_deref().map(Self::decode_agents).transpose()
     }
 
-    fn decode_agents(raw: &str) -> Result<AgentProfiles> {
+    pub(crate) fn decode_agents(raw: &str) -> Result<AgentProfiles> {
         let mut profiles = serde_json::from_str(raw)?;
         validate(&profiles)?;
         normalize(&mut profiles);
@@ -267,7 +224,7 @@ impl Store {
         always_on(&mut value);
         value.revision = current.revision.checked_add(1).context("Agent revision exhausted")?;
         // Compare the exact text read, not a reserialization. This is a CAS
-        // even across independent Store handles on either database backend.
+        // even across independent Store handles.
         let result = sqlx::query(
             "UPDATE settings SET value = $1 WHERE owner_id = $3 AND key = 'agent_profiles' AND value = $2",
         )
@@ -360,14 +317,12 @@ mod tests {
     use unum_proto::policy::Decision;
 
     #[tokio::test]
-    async fn legacy_instructions_and_profile_revisions_are_owner_local() -> Result<()> {
+    async fn instructions_and_profile_revisions_are_owner_local() -> Result<()> {
         let primary = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
         let other = primary.scoped(Uuid::new_v4());
         sqlx::query("INSERT INTO accounts(id,email,display_name,role,status) VALUES($1,'b@example.org','B','user','active')")
             .bind(other.db.owner.to_string()).execute(&other.db.pool).await?;
-        primary
-            .put("instructions", &Instructions { content: "private".into(), ..Default::default() })
-            .await?;
+        primary.set_instructions(&Instructions { content: "private".into(), ..Default::default() }).await?;
         let initial = other.agent_profiles().await?;
         assert_ne!(other.instructions().await?.content, "private");
         assert_eq!(primary.instructions().await?.content, "private");
@@ -377,108 +332,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn role_migration_is_atomic_and_runs_once() -> Result<()> {
-        for (switch, specialist) in [(None, false), (Some(true), true), (Some(false), true)] {
-            let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
-            let mut old = initial_profiles(Instructions::default());
-            old.revision = 7;
-            old.agents[0].allow_subagent = false;
-            old.agents[0].description.clear();
-            old.agents[0].instructions = "keep".into();
-            if specialist {
-                old.agents.push(AgentProfile {
-                    id: Uuid::new_v4(),
-                    name: "Reviewer".into(),
-                    description: "Reviews".into(),
-                    allow_subagent: true,
-                    ..old.agents[0].clone()
-                });
-            }
-            store.put("agents", &old).await?;
-            if let Some(enabled) = switch {
-                store
-                    .put("features", &serde_json::json!({"notes":"read", "subagents":{"enabled":enabled}}))
-                    .await?;
-            }
-            let mut saved = store.agent_profiles().await?;
-            assert_eq!(saved.revision, 8);
-            assert_eq!(saved.default_id, old.default_id);
-            assert_eq!(saved.resolve(None).instructions, "keep");
-            assert_eq!(saved.resolve(None).allow_subagent, !specialist);
-            if specialist {
-                assert_eq!(saved.agents[1].allow_subagent, switch.unwrap());
-                assert_eq!(saved.agents[1].description, "Reviews");
-                assert_eq!(
-                    store.get::<serde_json::Value>("features").await?,
-                    Some(serde_json::json!({"notes":"read"}))
-                );
-            }
-            assert!(store.get::<AgentProfiles>("agents").await?.is_none());
-            for profile in &mut saved.agents {
-                profile.allow_subagent = false;
-            }
-            let saved = store.set_agent_profiles(saved).await?;
-            assert_eq!(Store::new(store.db.clone()).agent_profiles().await?, saved);
+    async fn concurrent_initializers_store_one_complete_collection() -> Result<()> {
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
+        let other = Store::new(store.db.clone());
+        assert!(store.saved_agents().await?.is_none());
+        let (first, second) = tokio::try_join!(store.agent_profiles(), other.agent_profiles())?;
+        assert_eq!(first, second);
+        assert_eq!(first.agents.len(), 1);
+        assert_eq!(first.resolve(None).name, "Unum");
+        assert!(first.resolve(None).allow_subagent);
+        assert!(first.resolve(None).inherits());
+        assert_eq!(store.get::<AgentProfiles>("agent_profiles").await?, Some(first));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saved_delegation_and_instruction_consent_survive_reopen() -> Result<()> {
+        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
+        for editable in [false, true] {
+            let mut profiles = store.agent_profiles().await?;
+            let agent = &mut profiles.agents[0];
+            agent.allow_subagent = false;
+            agent.description.clear();
+            agent.inherit_instructions = Some(false);
+            agent.instructions = "private".into();
+            agent.enabled = false;
+            agent.agent_edit = editable;
+            let saved = store.set_agent_profiles(profiles).await?;
+            let reopened = Store::new(store.db.clone()).agent_profiles().await?;
+            assert_eq!(reopened, saved);
+            assert!(!reopened.resolve(None).allow_subagent);
+            assert_eq!(
+                reopened.instructions(reopened.resolve(None)),
+                Instructions { enabled: false, content: "private".into(), agent_edit: editable }
+            );
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn initial_roles_respect_explicit_opt_out_before_profiles_existed() -> Result<()> {
-        for enabled in [true, false] {
-            let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
-            if !enabled {
-                store
-                    .put("features", &serde_json::json!({"notes":"off", "subagents":{"enabled":false}}))
-                    .await?;
-            }
-            let profiles = store.agent_profiles().await?;
-            assert_eq!(profiles.agents.len(), 1);
-            assert_eq!(profiles.resolve(None).name, "Unum");
-            assert_eq!(profiles.resolve(None).allow_subagent, enabled);
-            assert!(!profiles.resolve(None).description.is_empty());
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn migration_preserves_disabled_content_and_edit_consent_once() -> Result<()> {
-        for (legacy, editable) in [
-            (r#"{"enabled":false,"content":"private","agent_edit":true}"#, true),
-            (r#"{"enabled":false,"content":"private"}"#, false),
+    async fn unsupported_settings_are_not_replaced_by_defaults() -> Result<()> {
+        for (key, value) in [
+            ("features", serde_json::json!({"notes":"read", "subagents":{"enabled":false}})),
+            ("agents", serde_json::json!({"agents":[]})),
+            ("instructions", serde_json::json!({"content":"private","enabled":false})),
+            ("agent_profiles", serde_json::json!({"agents":[]})),
         ] {
             let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
-            sqlx::query("INSERT INTO settings (key,value, owner_id) VALUES ('instructions',$1, $2)")
-                .bind(legacy)
-                .bind(store.db.owner.to_string())
-                .execute(&store.db.pool)
-                .await?;
-            let other = Store::new(store.db.clone());
-            let (first, second) = tokio::try_join!(store.agent_profiles(), other.agent_profiles())?;
-            assert_eq!(first, second);
-            assert_eq!(first.agents.len(), 1);
-            let instructions = first.instructions(first.resolve(None));
-            assert!(!first.resolve(None).inherits());
-            assert_eq!(first.global_instructions.as_ref().unwrap().content, "");
-            assert_eq!(instructions.content, "private");
-            assert!(!instructions.enabled);
-            assert_eq!(instructions.agent_edit, editable);
-            assert!(store.get::<Instructions>("instructions").await?.is_none());
-            assert_eq!(store.agent_profiles().await?, first);
+            store.put(key, &value).await?;
+            assert!(store.agent_profiles().await.is_err());
+            assert_eq!(store.agent_snapshot().await?.is_some(), key == "agent_profiles");
+            assert_eq!(store.get::<serde_json::Value>(key).await?, Some(value));
         }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn invalid_legacy_data_rolls_back() -> Result<()> {
-        let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
-        let previous = serde_json::json!({"notes":"read", "subagents":{"enabled":false}});
-        store.put("features", &previous).await?;
-        store.put("instructions", &"not instructions").await?;
-        assert!(store.agent_profiles().await.is_err());
-        assert!(store.agent_snapshot().await?.is_none());
-        assert_eq!(store.get::<serde_json::Value>("features").await?, Some(previous));
-        assert_eq!(store.get::<String>("instructions").await?.as_deref(), Some("not instructions"));
         Ok(())
     }
 
@@ -551,14 +456,6 @@ mod tests {
         Ok(())
     }
 
-    /// A collection as written before global instructions existed.
-    async fn put_legacy(store: &Store, value: &AgentProfiles) -> Result<()> {
-        let mut old = value.clone();
-        old.global_instructions = None;
-        old.agents.iter_mut().for_each(|a| a.inherit_instructions = None);
-        store.put("agent_profiles", &old).await
-    }
-
     fn named(base: &AgentProfile, name: &str, text: &str) -> AgentProfile {
         AgentProfile { id: Uuid::new_v4(), name: name.into(), instructions: text.into(), ..base.clone() }
     }
@@ -566,14 +463,17 @@ mod tests {
     #[tokio::test]
     async fn existing_profiles_keep_their_effective_instructions() -> Result<()> {
         let store = Store::new(Db::connect(&unum_test_db::fresh().await?).await?);
-        let mut old = initial_profiles(Instructions { content: "shared".into(), ..Default::default() });
+        let mut old = initial_profiles();
+        old.global_instructions = None;
+        old.agents[0].inherit_instructions = None;
+        old.agents[0].instructions = "shared".into();
         let base = old.agents[0].clone();
         old.agents.push(named(&base, "Same", "shared"));
         old.agents.push(named(&base, "Other", "different"));
         old.agents.push(named(&base, "Empty", ""));
         old.agents.push(AgentProfile { enabled: false, ..named(&base, "Off", "shared") });
         old.agents.push(AgentProfile { agent_edit: true, ..named(&base, "Editable", "shared") });
-        put_legacy(&store, &old).await?;
+        store.put("agent_profiles", &old).await?;
         let new = store.agent_profiles().await?;
         assert_eq!(new.revision, old.revision);
         assert_eq!(new.global_instructions.as_ref().unwrap().content, "shared");

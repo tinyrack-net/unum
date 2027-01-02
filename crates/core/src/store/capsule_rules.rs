@@ -1,13 +1,13 @@
 use super::{Db, POLICY};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use sqlx::AnyConnection;
+use sqlx::PgConnection;
 use unum_proto::{agents::AgentProfiles, policy::Policy};
 
 impl Db {
     // All global writers must serialize even if this account has no policy yet.
     // The upsert takes a write lock through commit.
-    pub(super) async fn lock_policy(&self, conn: &mut AnyConnection) -> Result<Policy> {
+    pub(super) async fn lock_policy(&self, conn: &mut PgConnection) -> Result<Policy> {
         let raw: String = sqlx::query_scalar(
             "INSERT INTO settings(owner_id,key,value) VALUES($1,$2,$3) \
              ON CONFLICT(owner_id,key) DO UPDATE SET value=settings.value RETURNING value",
@@ -22,7 +22,7 @@ impl Db {
 
     pub(super) async fn update_locked_setting(
         &self,
-        conn: &mut AnyConnection,
+        conn: &mut PgConnection,
         key: &str,
         value: &impl Serialize,
     ) -> Result<()> {
@@ -35,7 +35,7 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) async fn bump_policy(&self, conn: &mut AnyConnection) -> Result<u64> {
+    pub(crate) async fn bump_policy(&self, conn: &mut PgConnection) -> Result<u64> {
         let mut policy = self.lock_policy(conn).await?;
         policy.revision = policy.revision.checked_add(1).context("Policy revision exhausted")?;
         self.update_locked_setting(conn, POLICY, &policy).await?;
@@ -43,7 +43,7 @@ impl Db {
     }
 
     /// Delete inside the capsule transaction. Notify policy and instructions only after commit.
-    pub(crate) async fn clear_capsule_rules(&self, conn: &mut AnyConnection, id: &str) -> Result<()> {
+    pub(crate) async fn clear_capsule_rules(&self, conn: &mut PgConnection, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM settings WHERE owner_id=$1 AND key=$2")
             .bind(self.owner.to_string())
             .bind(crate::runtime::access::key(id))

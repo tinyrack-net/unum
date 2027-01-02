@@ -1,6 +1,5 @@
 //! Unum server. Shell operations go through paired envd; scripts run in fresh QuickJS contexts.
 
-mod legacy_oidc;
 mod suspension;
 mod tenants;
 use tenants::{Accounts, UserScope};
@@ -59,9 +58,6 @@ pub struct Args {
     pub(crate) connect: Arc<connect::Controller>,
     #[arg(long, env = "CORE_LISTEN", default_value = "0.0.0.0:7000")]
     listen: SocketAddr,
-    /// Offline, single-use legacy primary account binding. Read the original OIDC subject from stdin.
-    #[arg(long)]
-    restore_legacy_oidc_admin: bool,
     #[arg(long, env = "CORE_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
     /// PostgreSQL database shared by Core, Hub and Vault. TLS follows the driver URL.
@@ -162,7 +158,23 @@ impl App {
     }
 }
 
+// Offline restore checks receive only the original agent_profiles strings from
+// the caller's locked snapshot. Never initialize Tokio, configuration, storage,
+// or background services here. Serde errors can contain private user input.
+fn check_restored_data() -> Result<()> {
+    let rows: Vec<String> = serde_json::from_reader(std::io::stdin().lock())
+        .map_err(|_| anyhow::anyhow!("invalid restore check input"))?;
+    for raw in &rows {
+        Store::decode_agents(raw).map_err(|_| anyhow::anyhow!("invalid agent_profiles"))?;
+    }
+    println!("agent_profiles ok: {}", rows.len());
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["--check-restored-data"]) {
+        return check_restored_data();
+    }
     if std::env::args_os().skip(1).eq(["runtime"]) {
         return unum_runtime::worker();
     }
@@ -193,9 +205,6 @@ async fn serve() -> Result<()> {
     let db = db::Db::connect(database_url).await?;
     let store = Store::new(db.clone());
     let auth = api::oidc::Auth::load()?;
-    if args.restore_legacy_oidc_admin {
-        return legacy_oidc::run(&store, &auth).await;
-    }
     let vault_key = args.vault_key_file.clone().unwrap_or_else(|| args.data_dir.join("vault/master.key"));
     // After migrations and before listeners, background jobs or Connect writers.
     // A failed optional identity must never take down ordinary direct access.
@@ -204,9 +213,8 @@ async fn serve() -> Result<()> {
             .await?;
     args.connect = connect::Controller::configure(&db.pool, &vault_key, &vault).await;
     let hub = Environments::open(args.data_dir.join("environments"), Some(database_url)).await?;
-    store.migrate_llm().await?;
+    store.validate_llm().await?;
     api::connections::recover(&store, &vault).await?;
-    // Migrate delegation before the notes API can replace the old feature settings.
     store.agent_profiles().await?;
     let accounts = Accounts::load(&store, &auth).await?;
     let setup_code = match args.setup_code.as_deref().map(str::trim) {

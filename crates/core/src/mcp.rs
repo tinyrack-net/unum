@@ -241,7 +241,7 @@ impl Mcp {
     // -----------------------------------------------------------------------
     // Storage
 
-    fn from_row(row: &sqlx::any::AnyRow) -> Result<McpServer> {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<McpServer> {
         let auth = match row.get::<String, _>("auth").as_str() {
             "token" => McpAuth::Token,
             "oauth" => McpAuth::Oauth,

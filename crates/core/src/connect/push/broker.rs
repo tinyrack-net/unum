@@ -6,7 +6,7 @@ use crate::{
 };
 use rand::{RngCore, rngs::OsRng};
 use reqwest::{Method, StatusCode};
-use sqlx::{AnyConnection, Row};
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,7 +75,7 @@ pub(crate) async fn status(store: &Store, session: Uuid) -> Result<Option<(Uuid,
 
 // Serialize consent changes with the session FK and management withdrawal.
 // Never hold row locks during HTTP requests.
-async fn lock(store: &Store, tx: &mut AnyConnection, session: Uuid) -> Result<bool, Failure> {
+async fn lock(store: &Store, tx: &mut PgConnection, session: Uuid) -> Result<bool, Failure> {
     let owner = store.db.owner.to_string();
     let id = session.to_string();
     sqlx::query(

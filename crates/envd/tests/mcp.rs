@@ -11,7 +11,7 @@ use tokio_tungstenite::{
         handshake::server::{Request, Response},
     },
 };
-use unum_proto::envd::{HubToEnvd, MCP_CAPABILITY, Op};
+use unum_proto::envd::{ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION, HubToEnvd, MCP_CAPABILITY, Op};
 
 #[tokio::test]
 async fn desktop_probe_and_call() -> anyhow::Result<()> {
@@ -54,23 +54,24 @@ for line in sys.stdin:
             .kill_on_drop(true)
             .spawn()?)
     };
-    // A pre-MCP hub rejects unknown Hello fields, even empty ones.
+    // A hub without a protocol version must not receive a hello or catalog.
     let mut old = spawn()?;
     old.stdin.as_mut().unwrap().write_all(format!("{cfg}\n").as_bytes()).await?;
     let mut legacy = tokio_tungstenite::accept_async(listener.accept().await?.0).await?;
-    let hello: Value = serde_json::from_str(legacy.next().await.unwrap()?.to_text()?)?;
-    assert!(hello.get("mcp").is_none());
+    assert!(matches!(legacy.next().await, None | Some(Err(_)) | Some(Ok(Message::Close(_)))));
     drop(old.stdin.take());
     assert!(old.wait().await?.success());
     let mut child = spawn()?;
     let mut input = child.stdin.take().unwrap();
     input.write_all(format!("{cfg}\n").as_bytes()).await?;
     let mut ws = accept_hdr_async(listener.accept().await?.0, |_: &Request, mut r: Response| {
+        r.headers_mut().insert(ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION.into());
         r.headers_mut().insert(MCP_CAPABILITY, "1".parse().unwrap());
         Ok(r)
     })
     .await?;
     let hello: Value = serde_json::from_str(ws.next().await.unwrap()?.to_text()?)?;
+    assert_eq!(hello["protocol_version"], ENVD_PROTOCOL_VERSION);
     assert_eq!(hello["mcp"], cfg["cachedTools"]);
     assert!(!hello.to_string().contains("python3"));
     let op =
@@ -120,6 +121,7 @@ async fn edit_round_trip() -> anyhow::Result<()> {
     // MCP-only hub: tools may be offered, settings fields must not be sent.
     let mut old = spawn()?;
     let mut ws = accept_hdr_async(listener.accept().await?.0, |_: &Request, mut r: Response| {
+        r.headers_mut().insert(ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION.into());
         r.headers_mut().insert(MCP_CAPABILITY, "1".parse().unwrap());
         Ok(r)
     })
@@ -132,6 +134,7 @@ async fn edit_round_trip() -> anyhow::Result<()> {
     let mut child = spawn()?;
     let input = child.stdin.take().unwrap();
     let mut ws = accept_hdr_async(listener.accept().await?.0, |_: &Request, mut r: Response| {
+        r.headers_mut().insert(ENVD_PROTOCOL_HEADER, ENVD_PROTOCOL_VERSION.into());
         r.headers_mut().insert(MCP_CAPABILITY, "1".parse().unwrap());
         r.headers_mut().insert(MCP_CONFIG_CAPABILITY, "1".parse().unwrap());
         Ok(r)

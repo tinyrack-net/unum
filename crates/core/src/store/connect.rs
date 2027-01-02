@@ -11,7 +11,7 @@ pub(crate) mod settings;
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
-use sqlx::{Row, any::AnyRow};
+use sqlx::{Row, postgres::PgRow};
 use unum_proto::connect::connect_device_name;
 use uuid::Uuid;
 
@@ -52,7 +52,7 @@ fn random_bytes() -> [u8; 32] {
     bytes
 }
 
-fn device(row: AnyRow) -> Result<ConnectDevice> {
+fn device(row: PgRow) -> Result<ConnectDevice> {
     Ok(ConnectDevice {
         session: row.try_get::<String, _>("session_id")?.parse()?,
         name: row.try_get("name")?,

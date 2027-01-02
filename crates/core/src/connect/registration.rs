@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow, ensure};
 use rand::{RngCore, rngs::OsRng};
 use reqwest::{Method, StatusCode};
 use ring::aead::{Aad, Nonce};
-use sqlx::AnyPool;
+use sqlx::PgPool;
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::{sync::oneshot, task::JoinHandle};
 use unum_proto::connect::ConnectCapabilities;
@@ -45,7 +45,7 @@ impl Central {
         }
     }
 
-    async fn confirm<F, Fut>(&self, pool: &AnyPool, identity: &ServerIdentity, send: F) -> Result<()>
+    async fn confirm<F, Fut>(&self, pool: &PgPool, identity: &ServerIdentity, send: F) -> Result<()>
     where
         F: FnOnce(reqwest::RequestBuilder) -> Fut,
         Fut: Future<Output = Result<StatusCode>>,
@@ -77,7 +77,7 @@ fn aad(identity: &ServerIdentity, generation: Uuid, origin: &str) -> Aad<Vec<u8>
 }
 
 async fn prepare(
-    pool: &AnyPool,
+    pool: &PgPool,
     identity: &ServerIdentity,
     key: &IdentityProtector,
 ) -> Result<(Relay, Method)> {
@@ -274,7 +274,7 @@ mod tests {
     impl ServerIdentity {
         pub(crate) async fn confirm_loopback(
             &self,
-            pool: &AnyPool,
+            pool: &PgPool,
             port: u16,
         ) -> Result<rustls::pki_types::CertificateDer<'static>> {
             ensure!(port != 0 && self.direct_url.is_none());
@@ -308,7 +308,7 @@ mod tests {
         IdentityProtector::new(&[19; 32])
     }
 
-    async fn boot(pool: &AnyPool) -> Result<ServerIdentity> {
+    async fn boot(pool: &PgPool) -> Result<ServerIdentity> {
         let key = protector()?;
         let p = identity::prepare(pool, Some(&key), false).await?.unwrap();
         Ok(ServerIdentity {
@@ -323,7 +323,7 @@ mod tests {
         })
     }
 
-    async fn snapshot(pool: &AnyPool) -> Result<(String, Vec<u8>)> {
+    async fn snapshot(pool: &PgPool) -> Result<(String, Vec<u8>)> {
         Ok(sqlx::query_as("SELECT generation,sealed FROM connect_registration WHERE slot=1")
             .fetch_one(pool)
             .await?)
@@ -331,7 +331,7 @@ mod tests {
 
     // Inspect the built request in memory; no socket, DNS, real key or server.
     async fn mock(
-        pool: &AnyPool,
+        pool: &PgPool,
         id: &ServerIdentity,
         expected: Method,
         status: Option<StatusCode>,

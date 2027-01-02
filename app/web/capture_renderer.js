@@ -58,6 +58,6 @@
   const stop = () => channel.postMessage('stopped');
   const frame = document.createElement('iframe');
   const done = info => info ? channel.postMessage('done:' + info) : stop();
-  window.unumMountPod(frame, decode(document.currentScript.dataset.bundle), send, stop, done, inspect);
+  window.unumMountCapsule(frame, decode(document.currentScript.dataset.bundle), send, stop, done, inspect);
   document.body.append(frame);
 })();

@@ -133,7 +133,7 @@ const RESENDS: &str =
     LEFT JOIN conversations c ON t.conversation_id=c.id AND c.owner_id=t.owner_id
     WHERE t.owner_id=$1 AND a.removal=''";
 
-fn transfer(row: &sqlx::any::AnyRow, days: i64) -> Result<FileTransfer> {
+fn transfer(row: &sqlx::postgres::PgRow, days: i64) -> Result<FileTransfer> {
     let kept = row.get::<i64, _>("kept") != 0;
     Ok(FileTransfer {
         transfer_id: row.get("transfer_id"),
@@ -350,7 +350,7 @@ impl Attachments {
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             page.start = first.get("idx");
             page.total = first.get("total");
-            let token = |r: &sqlx::any::AnyRow, backwards| {
+            let token = |r: &sqlx::postgres::PgRow, backwards| {
                 encode(GalleryCursor { chat, position: r.get("pos"), slot: r.get("slot"), backwards })
             };
             if page.start > 0 {

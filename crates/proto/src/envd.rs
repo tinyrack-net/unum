@@ -10,7 +10,13 @@ use uuid::Uuid;
 
 /// Query parameters of the envd WebSocket endpoint.
 pub const ENVD_PATH: &str = "/envd/connect";
-/// Older hubs reject unknown Hello fields. Opt in during the WebSocket upgrade.
+/// The hub advertises this revision on upgrade; envd confirms it in Hello.
+/// Bump for incompatible wire changes, independently of the binary release.
+pub const ENVD_PROTOCOL_VERSION: u32 = 1;
+pub const ENVD_PROTOCOL_HEADER: &str = "x-unum-envd-protocol";
+pub const ENVD_UPDATE_REQUIRED: &str = "Incompatible envd protocol. Update envd and Unum server to matching versions; keep the existing pairing.";
+
+/// Opt in to publishing the local tool catalog during the WebSocket upgrade.
 pub const MCP_CAPABILITY: &str = "x-unum-mcp";
 /// The hub can read and replace local MCP settings and accepts catalog updates.
 pub const MCP_CONFIG_CAPABILITY: &str = "x-unum-mcp-config";
@@ -106,6 +112,7 @@ pub const FOLDER_CAPABILITY: &str = "x-unum-project-folders";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
+    pub protocol_version: u32,
     pub env_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<LocalTool>,

@@ -2,7 +2,7 @@
 use super::{CodeHost, Turn, access, approve_origin, check_turn, policy};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use unum_proto::{pods::CapsuleAccess, runtime::Fetch};
+use unum_proto::{capsules::CapsuleAccess, runtime::Fetch};
 use vault::Sockets;
 
 pub(super) fn status(a: &CapsuleAccess) -> Value {
@@ -158,7 +158,7 @@ impl<'a> ToolSockets<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unum_proto::pods::CapsuleCredentialAccess;
+    use unum_proto::capsules::CapsuleCredentialAccess;
     #[test]
     fn fetch_permission_is_exact_and_credentials_stay_on_https() -> Result<()> {
         let mut a = CapsuleAccess::default();

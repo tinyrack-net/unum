@@ -21,7 +21,7 @@ impl Attachments {
         // finish recording the pending row so the normal sweep can reclaim it.
         tokio::spawn(async move {
             let id = Uuid::new_v4();
-            let path = Objects::new(files.db.owner, id, false).original;
+            let path = Objects::new(files.db.owner, id).original;
             let mut upload = files.store.put_multipart(&path).await?;
             let result = async {
                 let file = write_parts(id, name, body, &mut *upload, &mut cancel).await?;

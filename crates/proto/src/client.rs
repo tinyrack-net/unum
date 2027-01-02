@@ -1060,12 +1060,6 @@ pub enum AuthMode {
     Oidc,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AuthStatus {
-    pub mode: AuthMode,
-    pub display_name: Option<String>,
-}
-
 #[derive(Deserialize)]
 pub struct OidcStart {
     pub challenge: String,
@@ -1103,30 +1097,67 @@ pub enum OidcResult {
     SignedIn(AuthResponse),
 }
 
-/// `GET /api/status` (public).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup_connect_origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup_mobile_supported: Option<bool>,
-    pub auth: AuthStatus,
-    pub name: String,
-    pub version: String,
-    /// False until first-run setup is completed.
-    pub configured: bool,
-    /// LLM defaults from the server environment, used to pre-fill setup.
-    pub llm_defaults: LlmDefaults,
+/// Exact direct app/core contract, independent of package releases. Bump on
+/// incompatible changes; regenerate with the command in status.g.dart.
+pub const APP_PROTOCOL_VERSION: u32 = 1;
+
+// Keep serde and the Dart generator on the same field declarations. No
+// generator metadata or code is needed in production builds.
+macro_rules! status_record {
+    ($(#[$doc:meta])* pub struct $name:ident {
+        $($(#[$attr:meta])* pub $field:ident: $ty:ty,)*
+    }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub struct $name {
+            $($(#[$attr])* pub $field: $ty,)*
+        }
+        #[cfg(test)]
+        impl $name {
+            const DART_RECORD: (&'static str, &'static [(&'static str, &'static str)]) = (
+                stringify!($name), &[$((stringify!($field), stringify!($ty)),)*],
+            );
+        }
+    };
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LlmDefaults {
-    pub presets: Vec<LlmPreset>,
-    pub base_url: String,
-    pub model: String,
-    /// The server environment provides an API key.
-    pub has_key: bool,
+status_record! {
+    pub struct AuthStatus {
+        pub mode: AuthMode,
+        pub display_name: Option<String>,
+    }
 }
+
+status_record! {
+    /// `GET /api/status` (public).
+    pub struct ServerStatus {
+        pub protocol_version: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub setup_connect_origin: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub setup_mobile_supported: Option<bool>,
+        pub auth: AuthStatus,
+        pub name: String,
+        pub version: String,
+        /// False until first-run setup is completed.
+        pub configured: bool,
+        /// LLM defaults from the server environment, used to pre-fill setup.
+        pub llm_defaults: LlmDefaults,
+    }
+}
+
+status_record! {
+    pub struct LlmDefaults {
+        pub presets: Vec<LlmPreset>,
+        pub base_url: String,
+        pub model: String,
+        /// The server environment provides an API key.
+        pub has_key: bool,
+    }
+}
+
+#[cfg(test)]
+mod dart;
 
 /// How a connection is offered and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

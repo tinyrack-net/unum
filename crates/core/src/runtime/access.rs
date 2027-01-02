@@ -1,14 +1,14 @@
 //! Capsule source requests capabilities; only the owner can bind them.
 mod accounts;
-use super::pods::Changed;
+use super::capsules::Changed;
 use crate::{UserScope, db::Db};
 pub(crate) use accounts::begin_credential_edit;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
-use sqlx::AnyConnection;
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use unum_proto::{
-    pods::{CapsuleAccess, CapsuleCredentialAccess},
+    capsules::{CapsuleAccess, CapsuleCredentialAccess},
     runtime::Grant,
     vault::SecretKind,
 };
@@ -233,7 +233,7 @@ struct AccessSnapshot {
 }
 
 // One snapshot for the source and grants, including across delete/recreate.
-async fn read(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<AccessSnapshot> {
+async fn read(conn: &mut PgConnection, owner: &str, id: &str) -> Result<AccessSnapshot> {
     let (epoch, source, files, raw): (String, i64, String, Option<String>) = sqlx::query_as(
         "SELECT p.epoch,p.revision,p.files,s.value FROM capsule_projects p
         LEFT JOIN settings s ON s.owner_id=p.owner_id AND s.key=$3 WHERE p.owner_id=$1 AND p.id=$2",
@@ -332,7 +332,7 @@ pub(crate) async fn load(app: &UserScope, id: &str) -> Result<CapsuleAccess> {
     load_db(&app.store.db, id).await
 }
 
-async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &CapsuleAccess) -> Result<()> {
+async fn write(conn: &mut PgConnection, owner: &str, id: &str, access: &CapsuleAccess) -> Result<()> {
     // Only the wire needs the source version. Older readers reject unknown fields.
     // Inheritance is absence, never a persisted snapshot of the global decision.
     let mut overrides = access.clone();
@@ -354,7 +354,7 @@ async fn write(conn: &mut AnyConnection, owner: &str, id: &str, access: &Capsule
 
 /// Called under the capsule write lock. Removed requests must not regain consent
 /// when restored later. A broken manifest can still be saved for repair.
-pub(crate) async fn prune(conn: &mut AnyConnection, owner: &str, id: &str) -> Result<()> {
+pub(crate) async fn prune(conn: &mut PgConnection, owner: &str, id: &str) -> Result<()> {
     let AccessSnapshot { source_revision, files, saved, .. } = read(conn, owner, id).await?;
     if let Some(raw) = saved {
         let old: CapsuleAccess = serde_json::from_str(&raw)?;

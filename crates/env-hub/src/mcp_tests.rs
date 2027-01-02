@@ -10,7 +10,7 @@ async fn only_the_advertising_connection_receives_calls() -> Result<()> {
     hub.on_owner_change(move |_| changes.send(()).unwrap());
     hub.create(&CreateEnvRequest { name: "desktop".into(), wsl: None }).await?;
     let hello: Hello = serde_json::from_value(
-        json!({"env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}]}),
+        json!({"protocol_version":ENVD_PROTOCOL_VERSION,"env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}]}),
     )?;
     let (tx, mut rx) = mpsc::channel(1);
     let conn = hub.0.conns.register("desktop", hello.clone(), tx.clone(), &hub.0.conns.subscribe())?;
@@ -67,7 +67,7 @@ async fn catalog_updates_replace_routes_and_survive_disconnects() -> Result<()> 
         tool_names: None,
     };
     let hello: Hello = serde_json::from_value(json!({
-        "env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp_config":true,
+        "protocol_version":ENVD_PROTOCOL_VERSION,"env_name":"desktop","envd_version":"1","os":"linux","hostname":"host","mcp_config":true,
         "mcp":[{"server":"demo","name":"echo","schema":{"type":"object"}}],
         "mcp_servers":[server(LocalServerState::Ready)],
     }))?;
@@ -178,7 +178,7 @@ async fn owner_scoped_pairings_connections_and_suspension() -> Result<()> {
     }
     let hello = |host: &str| {
         serde_json::from_value::<Hello>(
-            json!({"env_name":"pc", "envd_version":"1", "os":"test", "hostname":host}),
+            json!({"protocol_version":ENVD_PROTOCOL_VERSION,"env_name":"pc", "envd_version":"1", "os":"test", "hostname":host}),
         )
     };
     let (tx, mut rx) = mpsc::channel(1);

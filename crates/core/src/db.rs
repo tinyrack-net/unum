@@ -10,18 +10,18 @@ type Sidebars = Arc<RwLock<HashMap<Uuid, Weak<crate::chat::Sidebar>>>>;
 
 use anyhow::{Context, Result};
 use sqlx::{
-    AnyPool,
-    any::{AnyConnectOptions, AnyPoolOptions, install_default_drivers},
-    migrate::{Migration, Migrator},
+    PgPool,
+    migrate::Migrator,
+    postgres::{PgConnectOptions, PgPoolOptions},
 };
 use tracing::info;
 
-static POSTGRES: Migrator = sqlx::migrate!("./migrations/postgres");
+static POSTGRES: Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Clone)]
 pub struct Db {
     pub owner: Uuid,
-    pub pool: AnyPool,
+    pub pool: PgPool,
     pub(crate) chat_settings_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     // Shared by HTTP, agent and background writers. Never retain conversations via the database.
     sidebar: Sidebars,
@@ -47,33 +47,12 @@ impl Db {
     }
 
     pub async fn connect(url: &str) -> Result<Self> {
-        Self::connect_to(url, None).await
-    }
-
-    /// Migrates only up to `version` so tests can seed pre-migration rows.
-    #[cfg(test)]
-    pub async fn connect_until(url: &str, version: i64) -> Result<Self> {
-        Self::connect_to(url, Some(version)).await
-    }
-
-    #[cfg(test)]
-    pub async fn migrate(&self) -> Result<()> {
-        migrate_pool(&self.pool, None).await
-    }
-
-    #[cfg(test)]
-    pub async fn migrate_until(&self, version: i64) -> Result<()> {
-        migrate_pool(&self.pool, Some(version)).await
-    }
-
-    async fn connect_to(url: &str, target: Option<i64>) -> Result<Self> {
-        install_default_drivers();
         anyhow::ensure!(
             url.starts_with("postgres://") || url.starts_with("postgresql://"),
             "Core requires PostgreSQL"
         );
-        let options = AnyConnectOptions::from_str(url).context("invalid DATABASE_URL")?;
-        let pool = AnyPoolOptions::new()
+        let options = PgConnectOptions::from_str(url).context("invalid DATABASE_URL")?;
+        let pool = PgPoolOptions::new()
             .max_connections(10)
             .after_connect(|conn, _| {
                 Box::pin(async move {
@@ -85,7 +64,7 @@ impl Db {
             .connect_with(options)
             .await
             .context("connect Core database")?;
-        migrate_pool(&pool, target).await.context("database migration failed")?;
+        POSTGRES.run(&pool).await.context("database migration failed")?;
         info!(backend = "postgres", "database ready");
         Ok(Self {
             owner: crate::PRIMARY,
@@ -94,77 +73,11 @@ impl Db {
             sidebar: Default::default(),
         })
     }
-}
-
-// A new installation need not replay obsolete capsule stores. The selected
-// baseline is atomic: a failed bootstrap cannot leave half a migration chain.
-// Existing installations retain their original SQL and checksum validation.
-fn migration_plan(fresh: bool, portable_search: bool) -> Migrator {
-    let migrations = POSTGRES
-        .iter()
-        .map(|m| {
-            let sql = match m.version {
-                34 if portable_search => include_str!("../compat/postgres_34_portable.sql"),
-                13 | 20..=28 | 30 | 31 if fresh => "SELECT 1;",
-                32 if fresh => include_str!("../compat/stateless_projects.sql"),
-                42 if fresh => include_str!("../compat/stateless_owners.sql"),
-                51 if fresh => {
-                    "ALTER TABLE capsule_projects ADD COLUMN refresh_digest TEXT NOT NULL DEFAULT '';"
-                }
-                _ => return m.clone(),
-            };
-            Migration::new(
-                m.version,
-                m.description.clone(),
-                m.migration_type,
-                sqlx::SqlStr::from_static(sql),
-                false,
-            )
-        })
-        .collect();
-    let mut plan = Migrator::with_migrations(migrations);
-    // The transaction lock below covers selection, the 0033 bridge and DDL.
-    plan.set_locking(false);
-    plan
-}
-
-async fn migrate_pool(pool: &AnyPool, target: Option<i64>) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(731224041)").execute(&mut *tx).await?;
-    let ledger: bool = sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-        .fetch_one(&mut *tx)
-        .await?;
-    let mut fresh = target.is_none();
-    let mut portable_search = true;
-    if ledger {
-        let rows: Vec<(i64, Vec<u8>)> =
-            sqlx::query_as("SELECT version,checksum FROM public._sqlx_migrations WHERE version IN (13,34)")
-                .fetch_all(&mut *tx)
-                .await?;
-        for (v, checksum) in rows {
-            let published = POSTGRES.iter().any(|m| m.version == v && m.checksum.as_ref() == checksum);
-            if v == 13 {
-                fresh = !published;
-            } else {
-                portable_search = !published;
-            }
-        }
+    #[cfg(test)]
+    pub async fn migrate(&self) -> Result<()> {
+        POSTGRES.run(&self.pool).await?;
+        Ok(())
     }
-    let plan = migration_plan(fresh, portable_search);
-    let limit = target.unwrap_or(i64::MAX);
-    if limit >= 33 {
-        plan.run_direct(Some(32), &mut *tx, false).await?;
-        if sqlx::query("SELECT 1 FROM _sqlx_migrations WHERE version=33")
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-        {
-            sqlx::query(include_str!("../compat/postgres_before_33.sql")).execute(&mut *tx).await?;
-        }
-    }
-    plan.run_direct(Some(limit), &mut *tx, false).await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -172,14 +85,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn postgres_connect_to_resources() -> Result<()> {
+    async fn reopening_preserves_connect_policy_and_ledger() -> Result<()> {
         let url = unum_test_db::fresh().await?;
-        let db = Db::connect_until(&url, 65).await?;
+        let db = Db::connect(&url).await?;
         let migrations = async |db: &Db| {
-            sqlx::query_as::<_,(i64,String)>("SELECT version,encode(checksum,'hex') FROM _sqlx_migrations WHERE version<=65 AND success ORDER BY version").fetch_all(&db.pool).await
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT version,encode(checksum,'hex') FROM _sqlx_migrations WHERE success ORDER BY version",
+            )
+            .fetch_all(&db.pool)
+            .await
         };
         let baseline = migrations(&db).await?;
-        assert_eq!(baseline.len(), 65);
+        assert_eq!(baseline.len(), POSTGRES.iter().count());
         sqlx::query("INSERT INTO connect_settings(slot,enabled,remote_access_enabled,mobile_notifications_enabled,origin,policy,revision) VALUES(1,1,0,1,'https://test.invalid',2,7) ON CONFLICT(slot) DO UPDATE SET enabled=1,remote_access_enabled=0,mobile_notifications_enabled=1,origin=excluded.origin,policy=2,revision=7").execute(&db.pool).await?;
         db.pool.close().await;
         for _ in 0..2 {
@@ -187,7 +104,7 @@ mod tests {
             assert_eq!(migrations(&db).await?, baseline);
             let state:(i64,i64,i64)=sqlx::query_as("SELECT remote_access_enabled,mobile_notifications_enabled,revision FROM connect_settings WHERE slot=1").fetch_one(&db.pool).await?;
             assert_eq!(state, (0, 1, 7));
-            assert!(sqlx::query_scalar::<_,bool>("SELECT to_regclass('public.runtime_resource_history') IS NOT NULL AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=66 AND success) AND to_regclass('public.unum_capsule_stores') IS NULL AND to_regclass('public.capsule_imports') IS NULL AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=67 AND success)").fetch_one(&db.pool).await?);
+            assert!(sqlx::query_scalar::<_,bool>("SELECT to_regclass('public.runtime_resource_history') IS NOT NULL AND EXISTS(SELECT FROM _sqlx_migrations WHERE version=1 AND success) AND to_regclass('public.unum_capsule_stores') IS NULL AND to_regclass('public.capsule_imports') IS NULL").fetch_one(&db.pool).await?);
             db.pool.close().await;
         }
         Ok(())
@@ -207,23 +124,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn populated_legacy_storage_is_not_discarded_on_startup() -> Result<()> {
+    async fn rejects_newer_database_without_changing_its_history() -> Result<()> {
         let url = unum_test_db::fresh().await?;
-        let db = Db::connect_until(&url, 65).await?;
-        sqlx::query("INSERT INTO capsule_projects(owner_id,id,title,code,db_image) VALUES($1,'old','Legacy','','fixture')").bind(crate::PRIMARY.to_string()).execute(&db.pool).await?;
-        assert!(db.migrate().await.is_err());
-        assert_eq!(
-            sqlx::query_scalar::<_, String>("SELECT db_image FROM capsule_projects WHERE id='old'")
-                .fetch_one(&db.pool)
-                .await?,
-            "fixture"
-        );
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations")
-                .fetch_one(&db.pool)
-                .await?,
-            65
-        );
+        let db = Db::connect(&url).await?;
+        sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(9223372036854775807,'future',true,'test',0)").execute(&db.pool).await?;
+        assert!(Db::connect(&url).await.is_err());
+        let latest: i64 =
+            sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations").fetch_one(&db.pool).await?;
+        assert_eq!(latest, i64::MAX);
         Ok(())
     }
 

@@ -66,7 +66,7 @@ fn kind_from(s: &str) -> Result<SecretKind> {
 }
 
 fn aad(owner: Uuid, id: Uuid, kind: SecretKind) -> Vec<u8> {
-    // Preserve the existing authenticated data for migrated primary rows only.
+    // The primary account uses v1 AAD; all other owners are bound explicitly.
     if owner != PRIMARY {
         return format!("unum-vault/v2/{owner}/{id}/{}", kind_str(kind)).into_bytes();
     }
@@ -129,7 +129,7 @@ async fn write_origins(conn: &mut sqlx::PgConnection, id: Uuid, origins: &[Strin
     Ok(())
 }
 
-async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
+async fn migrated_pool(url: &str) -> Result<PgPool> {
     let options: PgConnectOptions = url.parse().context("invalid database URL")?;
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -143,7 +143,7 @@ async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
         .await
         .context("connect vault database")?;
     let mut conn = pool.acquire().await?;
-    let mut migrator = sqlx::migrate!("./migrations/postgres");
+    let mut migrator = sqlx::migrate!("./migrations");
     migrator.dangerous_set_table_name("unum_vault._sqlx_migrations");
     // Even IF NOT EXISTS requires database CREATE. Skip DDL for provisioned schemas;
     // otherwise SQLx creates the schema under its database-wide migration lock.
@@ -153,7 +153,7 @@ async fn migrated_pool(url: &str, target: Option<i64>) -> Result<PgPool> {
     {
         migrator.create_schema("unum_vault");
     }
-    migrator.run_direct(target, &mut *conn, false).await.context("migrate unum_vault schema")?;
+    migrator.run_direct(None, &mut *conn, false).await.context("migrate unum_vault schema")?;
     Ok(pool)
 }
 
@@ -180,7 +180,7 @@ async fn bind_master_key(pool: &PgPool, load: impl FnOnce(bool) -> Result<Sealer
         sealer.open(&blob, KEY_CHECK_AAD)?;
     } else {
         if !pristine {
-            // One-time upgrade: verify all owners, hidden browser state and drafts
+            // Verify all owners, hidden browser state and drafts
             // before pinning the key. Never deserialize or retain plaintext here.
             let mut rows = sqlx::query("SELECT owner_id, id, kind, sealed FROM secrets").fetch(&mut *tx);
             while let Some(row) = rows.try_next().await? {
@@ -216,7 +216,7 @@ impl Store {
             url.starts_with("postgres://") || url.starts_with("postgresql://"),
             "Vault requires PostgreSQL"
         );
-        let pool = migrated_pool(url, None).await?;
+        let pool = migrated_pool(url).await?;
         let sealer = bind_master_key(&pool, load)
             .await
             .context("verify Vault master key; restore the original key and matching database")?;
@@ -702,10 +702,10 @@ mod accounts {
     use unum_proto::browser::{BrowserState, FillRequest, SiteState};
 
     #[tokio::test]
-    async fn legacy_ciphertext_requires_original_key_before_binding() -> Result<()> {
+    async fn unbound_ciphertext_requires_original_key_before_binding() -> Result<()> {
         for connect_only in [false, true] {
             let url = unum_test_db::fresh().await?;
-            let pool = migrated_pool(&url, Some(7)).await?;
+            let pool = migrated_pool(&url).await?;
             let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
             let key = dir.join("master.key");
             let sealer = Sealer::from_key_file(&key, true)?;
@@ -869,7 +869,7 @@ mod accounts {
         let url = unum_test_db::fresh().await?;
         let public = PgPool::connect(&url).await?;
         sqlx::query("CREATE TABLE public._sqlx_migrations (marker integer)").execute(&public).await?;
-        let (first, second) = tokio::try_join!(migrated_pool(&url, None), migrated_pool(&url, None))?;
+        let (first, second) = tokio::try_join!(migrated_pool(&url), migrated_pool(&url))?;
         for pool in [&first, &second] {
             let mut held = pool.acquire().await?;
             let mut extra = pool.acquire().await?;
@@ -883,11 +883,18 @@ mod accounts {
                 assert_eq!(path, "unum_vault");
             }
         }
-        let versions: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM unum_vault._sqlx_migrations WHERE success")
-                .fetch_one(&public)
+        let history: Vec<(i64, String, bool, Vec<u8>)> =
+            sqlx::query_as("SELECT version, description, success, checksum FROM unum_vault._sqlx_migrations ORDER BY version")
+                .fetch_all(&public)
                 .await?;
-        assert_eq!(versions, sqlx::migrate!("./migrations/postgres").iter().count() as i64);
+        let migrations = sqlx::migrate!("./migrations");
+        let expected: Vec<_> = migrations
+            .iter()
+            .filter(|m| !m.migration_type.is_down_migration())
+            .map(|m| (m.version, m.description.to_string(), true, m.checksum.to_vec()))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(history, expected);
         assert!(
             sqlx::query("SELECT marker FROM public._sqlx_migrations").fetch_all(&public).await?.is_empty()
         );
@@ -895,7 +902,7 @@ mod accounts {
     }
 
     #[tokio::test]
-    async fn scoped_accounts_and_migration() -> Result<()> {
+    async fn scoped_accounts_preserve_ciphertext_on_reopen() -> Result<()> {
         exercise(None).await
     }
 
@@ -969,26 +976,50 @@ mod accounts {
             Some(url) => url.clone(),
             None => unum_test_db::for_path(&dir.join("vault")).await?,
         };
-        let pool = migrated_pool(&url, Some(1)).await?;
-        let id = Uuid::new_v4();
+        let store = Store::connect(&url, sealer).await?;
         let origin = "https://example.org";
-        let sealed =
-            sealer.seal(br#"{"username":"original"}"#, format!("unum-vault/v1/{id}/login").as_bytes())?;
-        sqlx::query("INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at) VALUES ($1,'login','old',$2,'[\"username\"]',$3,1,1)")
-            .bind(id.to_string()).bind(origin).bind(sealed).execute(&pool).await?;
-        sqlx::query("INSERT INTO secret_uses (secret_id,purpose,target,at) VALUES ($1,'test',$2,1)")
-            .bind(id.to_string())
-            .bind(origin)
-            .execute(&pool)
+        let login = store
+            .create(
+                SecretKind::Login,
+                "fixture",
+                Some(origin),
+                &[origin.to_owned()],
+                &BTreeMap::from([("username".into(), "original".into())]),
+            )
             .await?;
-        // A pre-profile browser key must be namespaced before registration is separated.
-        let state_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO secrets (id, kind, name, origin, fields, sealed, created_at, updated_at) VALUES ($1,'browser_state','old',$2,'[]',$3,1,1)")
-            .bind(state_id.to_string()).bind(origin).bind(sealer.seal(b"{}", &aad(PRIMARY, state_id, SecretKind::BrowserState))?).execute(&pool).await?;
-        pool.close().await;
+        let id = login.id;
+        let sealed = async |pool: &PgPool| {
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT sealed FROM secrets WHERE id = $1 AND owner_id = $2")
+                .bind(id.to_string())
+                .bind(PRIMARY.to_string())
+                .fetch_one(pool)
+                .await
+        };
+        let before = sealed(&store.pool).await?;
+        store.sealer.open(&before, format!("unum-vault/v1/{id}/login").as_bytes())?;
+        sqlx::query(
+            "INSERT INTO secret_uses (secret_id,owner_id,purpose,target,at) VALUES ($1,$2,'test',$3,1)",
+        )
+        .bind(id.to_string())
+        .bind(PRIMARY.to_string())
+        .bind(origin)
+        .execute(&store.pool)
+        .await?;
+        let state_id = store
+            .create(
+                SecretKind::BrowserState,
+                "fixture",
+                Some("profile:default:https://example.org"),
+                &[],
+                &BTreeMap::new(),
+            )
+            .await?
+            .id;
+        store.pool.close().await;
 
         let (vault, browser) = Vault::open(dir.clone(), postgres, None).await?;
         let primary = &vault.0.store;
+        assert_eq!(sealed(&primary.pool).await?, before);
         assert_eq!(
             primary.registration(state_id).await?.as_deref(),
             Some("profile:default:https://example.org")
@@ -996,7 +1027,7 @@ mod accounts {
         assert!(primary.info(state_id).await?.unwrap().origins.is_empty());
         assert!(primary.delete(state_id).await?);
         assert_eq!(primary.info(id).await?.unwrap().origins, [origin]);
-        let edited = primary.update_origins(id, &[], Some(1)).await?.unwrap();
+        let edited = primary.update_origins(id, &[], Some(login.updated_at)).await?.unwrap();
         assert!(edited.origins.is_empty());
         assert_eq!(primary.registration(id).await?.as_deref(), Some(origin));
         exercise_origins(&primary.scoped(Uuid::new_v4())).await?;

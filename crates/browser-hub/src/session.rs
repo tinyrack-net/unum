@@ -238,7 +238,7 @@ mod dialog;
 mod document;
 mod file_preview;
 pub use file_preview::FileViewport;
-mod pod_capture;
+mod capsule_capture;
 mod stream;
 mod viewer;
 mod wait;

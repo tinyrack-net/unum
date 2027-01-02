@@ -2,8 +2,8 @@
 //! path on an unsaved conversation. Background execution never promotes
 //! Ask to Allow. The digest pins dependencies; it is not a separate permission.
 use super::{
+    capsules::Changed,
     database::Snapshot,
-    pods::Changed,
     project::{self, Review},
     *,
 };
@@ -17,7 +17,9 @@ use std::{
     time::Duration,
 };
 use tokio::sync::watch;
-use unum_proto::pods::{BlockerRule, PodSource, PodSummary, RefreshRequest, RefreshState, RefreshStatus};
+use unum_proto::capsules::{
+    BlockerRule, CapsuleSource, CapsuleSummary, RefreshRequest, RefreshState, RefreshStatus,
+};
 use uuid::Uuid;
 
 /// Stable reasons that may be shown to the owner.
@@ -158,7 +160,7 @@ pub(super) fn declaration(files: &BTreeMap<String, String>) -> Result<Option<Dec
 }
 
 impl Declaration {
-    fn bind(&mut self, access: &unum_proto::pods::CapsuleAccess) {
+    fn bind(&mut self, access: &unum_proto::capsules::CapsuleAccess) {
         if let Some(b) = &mut self.browser {
             b.bound = access.profiles.get(&b.profile).and_then(Option::as_deref).and_then(|v| v.parse().ok());
         }
@@ -407,7 +409,7 @@ impl Resources {
     }
 
     /// Also covers capsules the tool calls, which source validation cannot see.
-    pub(super) async fn check_refresh(&self, source: &PodSource) -> Result<()> {
+    pub(super) async fn check_refresh(&self, source: &CapsuleSource) -> Result<()> {
         let draft = Snapshot {
             files: source.files.clone(),
             epoch: String::new(),
@@ -434,11 +436,15 @@ impl Resources {
         Ok(script_digest(&json!([declared.digest(&review), access.revision])))
     }
 
-    pub(super) async fn resolve_refresh(&self, summary: PodSummary) -> Result<PodSummary> {
+    pub(super) async fn resolve_refresh(&self, summary: CapsuleSummary) -> Result<CapsuleSummary> {
         self.resolve_access(summary, &self.db.policy().await?).await
     }
-    async fn resolve_access(&self, mut summary: PodSummary, p: &policy::Policy) -> Result<PodSummary> {
-        pods::resolve_access(p, &mut summary);
+    async fn resolve_access(
+        &self,
+        mut summary: CapsuleSummary,
+        p: &policy::Policy,
+    ) -> Result<CapsuleSummary> {
+        capsules::resolve_access(p, &mut summary);
         if summary.refresh_request.is_none() {
             summary.refresh = false;
             return Ok(summary);
@@ -466,7 +472,7 @@ impl Resources {
         Ok(summary)
     }
 
-    pub(super) async fn resolve_refreshes(&self, items: Vec<PodSummary>) -> Result<Vec<PodSummary>> {
+    pub(super) async fn resolve_refreshes(&self, items: Vec<CapsuleSummary>) -> Result<Vec<CapsuleSummary>> {
         let mut resolved = Vec::with_capacity(items.len());
         let p = self.db.policy().await?;
         for item in items {

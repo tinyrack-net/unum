@@ -2,7 +2,7 @@
 //! or interpolate a file (even Markdown) into JavaScript.
 use super::{
     Services,
-    pod_capture::{command, isolated_frame, offline},
+    capsule_capture::{command, isolated_frame, offline},
 };
 use anyhow::{Context, Result, bail, ensure};
 use cdp::{BrowserContext, Cdp};
@@ -13,8 +13,8 @@ use tokio::{sync::OnceCell, time::timeout};
 
 const MOUNT: &str = include_str!("file_preview.js");
 const RUN: &str = include_str!("file_run.js");
-const ACTION: &str = include_str!("../../../../app/web/pod_action.js");
-const LAYOUT: &str = include_str!("../../../../app/web/pod_layout.js");
+const ACTION: &str = include_str!("../../../../app/web/capsule_action.js");
+const LAYOUT: &str = include_str!("../../../../app/web/capsule_layout.js");
 // Peer connections bypass CSP and request interception. Installed before any
 // file script, in every frame of the target.
 const NO_RTC: &str = "for (const name of ['RTCPeerConnection','webkitRTCPeerConnection','RTCIceTransport']) { try { Object.defineProperty(window, name, {value: undefined, configurable: false}); } catch (_) {} }";

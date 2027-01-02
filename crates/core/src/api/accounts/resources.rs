@@ -146,7 +146,7 @@ mod tests {
     async fn resource_cas_preserves_history_and_restores_latest_policy() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let url = unum_test_db::for_path(&dir.path().join("resources.db")).await?;
-        let db = Db::connect_until(&url, 53).await?;
+        let db = Db::connect(&url).await?;
         db.pool.close().await;
         let test = TestApp::open(&url, None).await?;
         let app = &test.app;
