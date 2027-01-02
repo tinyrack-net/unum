@@ -214,8 +214,7 @@ if __name__ == '__main__':
                 assert call('me', token=login(bound=True)['token'])['email'] == 'owner@example.test'
             finally:
                 proc.terminate(); proc.wait()
-        # Only a stopped-server operator may restore an unbound legacy
-        # administrator. An account with a local password can have both methods.
+        # A password-only account cannot gain a binding just by changing auth mode.
         with tempfile.TemporaryDirectory() as tmp, private_database() as (_, database_settings):
             proc = run('password')
             try:
@@ -223,19 +222,13 @@ if __name__ == '__main__':
                 original_id = call('me', token=old)['id']
             finally:
                 proc.terminate(); proc.wait()
-            def restore(subject):
-                return subprocess.run([SERVER, '--restore-legacy-oidc-admin'],
-                    env=environment('mixed'), input=subject+'\n', encoding='utf-8', capture_output=True, timeout=10).returncode
-            assert restore(owner_claims['sub']) == 0
-            assert restore('replacement') != 0
-            proc=run('mixed')
+            proc = run('mixed')
             try:
-                call('me',token=old,expected=401)
-                overrides=owner_claims
-                restored=call('me',token=login(bound=True)['token'])
-                assert restored['id']==original_id and restored['has_password'] and restored['has_oidc']
-                fresh=call('auth/login',dict(email=setup['email'],password='mock-password',device_name='test'))
-                assert call('me',token=fresh['token'])==restored
+                overrides = owner_claims
+                login()
+                fresh = call('auth/login', dict(email=setup['email'], password='mock-password', device_name='test'))
+                current = call('me', token=fresh['token'])
+                assert current['id'] == original_id and current['has_password'] and not current['has_oidc']
             finally:
                 proc.terminate(); proc.wait()
         tmp, database_settings = original

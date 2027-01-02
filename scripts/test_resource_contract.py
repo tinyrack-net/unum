@@ -20,7 +20,7 @@ class ResourceContract(unittest.TestCase):
             self.assertIn(f"('{key}', {value}, {low}, {high}, '{unit}')", demo)
 
     def test_removed_caps(self):
-        for module in ('runtime', 'runtime/project', 'runtime/pods', 'runtime/refresh'):
+        for module in ('runtime', 'runtime/project', 'runtime/capsules', 'runtime/refresh'):
             code = source(f'crates/core/src/{module}.rs')
             self.assertNotRegex(code, r'\b(?:origins|blockers|tools|calls|read|write|fetch|files)\.len\(\)\s*<=?\s*\d+')
             self.assertNotIn("matches('<').count()", code)

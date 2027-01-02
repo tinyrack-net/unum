@@ -118,9 +118,9 @@ class Policy(unittest.TestCase):
         self.assertIn('Chromium/CDP', plan)
 
     def test_part_parent_and_final_audit(self):
-        page = 'app/lib/src/pages/pod_management.dart'
+        page = 'app/lib/src/pages/capsule_management.dart'
         for flags in [(), ('--iterate',)]:
-            self.assertIn('test/pod_management_test.dart', run_plan([page], *flags))
+            self.assertIn('test/capsule_management_test.dart', run_plan([page], *flags))
         self.assertIn('test/demo_scenarios_test.dart', run_plan([page]))
         self.assertIn('capture:settings.capsules', run_plan([page]))
         self.assertNotIn('capture:settings.model', run_plan([page]))

@@ -4,6 +4,22 @@ from verify import commands, select
 
 
 class Plan(unittest.TestCase):
+    def test_split_modules_keep_contract_coverage(self):
+        for path in ('app/lib/src/protocol/status.g.dart', 'scripts/ui/status.json'):
+            self.assertTrue({'rust:unum-proto', 'flutter:app_protocol'} <= set(select([path])))
+        for src in ('api/chat_stream', 'agent/execution', 'chat/persistence'):
+            self.assertIn('queue', select([f'crates/core/src/{src}.rs']))
+        self.assertIn('flutter:session_contract', select(['app/lib/src/session/authentication.dart']))
+        self.assertIn('flutter:capsule_library', select(['app/lib/src/pages/capsule_viewer.dart']))
+
+    def test_transition_scope_selects_only_synthetic_rehearsals(self):
+        self.assertEqual(set(select(['tools/rebaseline/objects.py'])), {'scripts', 'external', 'rebaseline'})
+        self.assertEqual(select(['tools/rebaseline/README.md']), [])
+        self.assertEqual(list(commands(['rebaseline'], False)), [
+            ('.', ['uv', 'run', '-q', 'tools/rebaseline/run.py', 'test']),
+            ('.', ['uv', 'run', '-q', 'tools/rebaseline/test_objects.py']),
+        ])
+
     def test_provider_editor(self):
         tasks = select(["app/lib/src/pages/provider_dialog.dart"])
         for task in ("capture:model.create", "capture:model.edit", "flutter:provider_submission", "ui-flows-phone"):
@@ -71,7 +87,7 @@ class Plan(unittest.TestCase):
         self.assertIn("flutter:core_client", select(["crates/proto/src/lib.rs"]))
         self.assertTrue(
             {"external", "e2e"}.issubset(
-                select(["crates/core/migrations/postgres/1.sql"])
+                select(["crates/core/migrations/0001_baseline.sql"])
             )
         )
 
@@ -121,7 +137,7 @@ class Scope(unittest.TestCase):
         )
 
         self.assertEqual(
-            select(["app/integration_test/pod_native.dart"]),
+            select(["app/integration_test/capsule_native.dart"]),
             ["android", "dart", "desktop-linux", "desktop-windows"],
         )
 
@@ -166,7 +182,7 @@ class LocalVerification(unittest.TestCase):
                          (set() if has_bash() else {'bash-syntax'}))
 
     def test_migration_preserves_local_and_reports_external(self):
-        files = ['crates/core/migrations/postgres/1.sql']
+        files = ['crates/core/migrations/0001_baseline.sql']
         local = self.invoke(files, 'test', '--plan', '--base', 'main')
         self.assertIn('cargo test -p unum-core', local)
         self.assertIn('Deferred (not run): e2e external', local)

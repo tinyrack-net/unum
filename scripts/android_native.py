@@ -18,15 +18,15 @@ from verify_lock import file_lock
 PACKAGE = 'net.tinyrack.unum'
 AVD = 'unum_test'
 SHOTS = {
-    'pod-android': 'native pod round trip',
+    'capsule-android': 'native capsule round trip',
     'files-page': 'android collections: continued',
     'files-selected': 'android collections: selected',
     **{f'pills-{s}': f'android pills: {s}' for s in 'foreground queue agents keyboard stopped'.split()},
     **{f'turn-{s}': f'android turns: {s}' for s in 'initial sent other returned history newchat fling alpha beta updated after-report deep deep-return'.split()},
 }
 DIAGNOSTIC = re.compile(
-    r'All tests passed|Some tests failed|android turns|android collections|android pills|Expected|Actual|'
-    r'SemanticsHandle|reason|Exception|finder|native pod|Native Pod|resource sync|package:unum_app|integration_test.*dart',
+    r'All tests passed|Some tests failed|android turns|android collections|android pills|android location|Expected|Actual|'
+    r'SemanticsHandle|reason|Exception|finder|native capsule|Native Capsule|resource sync|package:unum_app|integration_test.*dart',
     re.I,
 )
 
@@ -130,8 +130,8 @@ class Emulator:
             return self._run('-s', self.serial, *args, timeout=timeout)
         return self._run('-t', self.transport, *args, timeout=timeout)
 
-    def shell(self, *args):
-        return self.run('shell', *args).decode(errors='replace').strip()
+    def shell(self, *args, timeout=15):
+        return self.run('shell', *args, timeout=timeout).decode(errors='replace').strip()
 
     def _gboard_handwriting_off(self):
         # On API 36 the secure key can remain unset when Gboard's own switch
@@ -207,7 +207,10 @@ def observe(device, out, marker, pid):
     # marker and the app PID must match, even if Android recycles a PID.
     previous = []
     remaining = SHOTS.copy()
+    # The location scenario follows 21 screenshot windows, and has a separate
+    # 60 s device response budget. Grant that phase time once, never per poll.
     deadline = time.monotonic() + 120
+    location = False
     while time.monotonic() < deadline:
         tick = time.monotonic()
         if device.run('emu', 'geo', 'fix', '126.978', '37.5665').strip() != b'OK':
@@ -224,6 +227,9 @@ def observe(device, out, marker, pid):
         for line in fresh.splitlines():
             if DIAGNOSTIC.search(line):
                 print(line, flush=True)
+        if not location and not remaining and 'android pills: passed' in fresh:
+            location = True
+            deadline = max(deadline, time.monotonic() + 80)
         if 'Some tests failed' in fresh:
             raise RuntimeError('Android integration tests failed')
         pending = [name for name, text in remaining.items()
@@ -242,7 +248,7 @@ def observe(device, out, marker, pid):
         if not pending:
             focus(device)  # detect prompts without opening an accessibility session
         time.sleep(max(0, tick + 0.5 - time.monotonic()))
-    raise RuntimeError('No Android test result within 120 s; check permissions and prompts on unum_test')
+    raise RuntimeError('No Android test result within the phase deadline; check permissions and prompts on unum_test')
 
 
 def exercise(device, apk, out):
@@ -254,12 +260,25 @@ def exercise(device, apk, out):
     marker = secrets.token_hex(16)
     device.shell('log', '-p', 'i', '-t', 'UnumRun', marker)
     try:
-        launch = device.shell('am', 'start', '-W', '--user', '0', '-n', f'{PACKAGE}/.MainActivity')
-        if 'Status: ok' not in launch or 'Error' in launch:
+        launch = device.shell('am', 'start', '-W', '--user', '0', '-n', f'{PACKAGE}/.MainActivity', timeout=45)
+        # am -W may time out waiting for a cold Flutter first frame. Never
+        # launch twice. Continue only with the original foreground process;
+        # observe still requires the launch marker, PID and all screenshots.
+        status = re.search(r'(?m)^Status:[ \t]+([A-Za-z_-]+)\s*$', launch)
+        if not status or status[1] not in ('ok', 'timeout') or 'Error' in launch:
             raise RuntimeError('Could not start Unum on unum_test')
         pid = device.shell('pidof', PACKAGE)
         if not re.fullmatch('[1-9][0-9]*', pid):
             raise RuntimeError('Expected one running Unum process')
+        if status[1] == 'timeout':
+            deadline = time.monotonic() + 15
+            while not focus(device):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Timed out waiting for Unum focus on unum_test')
+                time.sleep(0.25)
+                if device.shell('pidof', PACKAGE) != pid:
+                    raise RuntimeError('Test process changed while waiting for focus')
+            print('Cold first frame: checking the same foreground test process', flush=True)
         observe(device, out, marker, pid)
     finally:
         device.shell('am', 'force-stop', '--user', '0', PACKAGE)

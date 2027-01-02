@@ -18,9 +18,9 @@ DOMAIN = {
 CAPTURE_HELPERS = {'app/test/capture_' + name + '.dart' for name in ('widget', 'scene', 'collections', 'fonts')}
 RENDERER_INPUTS = {
     'app/lib/src/pages/capture_renderer.dart', 'app/lib/src/device/capture.dart',
-    'app/lib/src/files/static_html.dart', 'app/lib/src/pages/pod_browser_native.dart',
-    'app/lib/src/pages/pod_browser_web.dart', 'app/lib/src/pages/pod_browser.dart',
-    *('app/web/' + name + '.js' for name in ('capture_renderer', 'pod_host', 'pod_layout', 'pod_action')),
+    'app/lib/src/files/static_html.dart', 'app/lib/src/pages/capsule_browser_native.dart',
+    'app/lib/src/pages/capsule_browser_web.dart', 'app/lib/src/pages/capsule_browser.dart',
+    *('app/web/' + name + '.js' for name in ('capture_renderer', 'capsule_host', 'capsule_layout', 'capsule_action')),
 }
 SHARED_UI = {'app/lib/main.dart', 'app/test/surface_audit.dart', *(
     'app/lib/src/' + name + '.dart' for name in (
@@ -29,9 +29,10 @@ SHARED_UI = {'app/lib/main.dart', 'app/test/surface_audit.dart', *(
 # Common contracts remain selected for every settings feature. Only narrow
 # independently reviewed leaf pages, not new pages or shared navigation.
 PAGE_TESTS = {
-    'pod_management': 'pod_management pods capsule_create capsule_source_review',
-    'capsule_create': 'pod_management pods capsule_create',
-    'capsules_page': 'pod_management pods capsule_create capsule_source_review',
+    'capsule_viewer': 'capsule_management capsules capsule_refresh capsule_library',
+    'capsule_management': 'capsule_management capsules capsule_create capsule_source_review',
+    'capsule_create': 'capsule_management capsules capsule_create',
+    'capsules_page': 'capsule_management capsules capsule_create capsule_source_review',
     'notes_page': 'note_layout live_notes_capsules_schedules',
     'about_page': 'about_page',
     'login_page': 'auth_page trusted_accounts',
@@ -58,6 +59,8 @@ def flutter(names):
 
 
 def domain(path):
+    if path.startswith('app/lib/src/protocol/'):
+        return DOMAIN['core_client.dart'] + ' app_protocol'
     return DOMAIN.get(path.removeprefix('app/lib/src/')) if path.startswith('app/lib/src/') else None
 
 
@@ -83,8 +86,8 @@ PAGE_SCENES = {
     **{s: 'settings.' + s for s in ('about', 'developer', 'agents', 'skills', 'notes',
                                     'capsules', 'mcp', 'files', 'policy', 'vault', 'this-device',
                                     'archive', 'browser')},
-    **{s: 'settings.capsules' for s in ('pods', 'pod-management', 'capsule-grid', 'capsule-create')},
-    **{s: 'capsules.counter' for s in ('pod-browser', 'pod-browser-native', 'pod-browser-web', 'pod-browser-stub')},
+    **{s: 'settings.capsules' for s in ('capsule-viewer', 'capsule-management', 'capsule-grid', 'capsule-create')},
+    **{s: 'capsules.counter' for s in ('capsule-browser', 'capsule-browser-native', 'capsule-browser-web', 'capsule-browser-stub')},
     **{s: 'settings.skills' for s in ('skill-files', 'asset-documents', 'document-toolbar', 'document-commands')},
     'global-instructions': 'settings.instructions', 'instructions': 'settings.agents', 'mcp-editor': 'mcp.create',
     'schedule-editor': 'settings.scheduled-tasks.edit', 'agent-permissions': 'agents.edit',

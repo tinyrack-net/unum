@@ -137,6 +137,8 @@ class CaptureWeb(unittest.TestCase):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(patch.dict(capture.os.environ))
         app = Path('app').resolve()
+        (app / 'web').mkdir(parents=True)
+        (app / 'web/index.html').write_text('<script src="capsule_host.js"></script>')
         self.web = app / 'build/capture'
         self.web.parent.mkdir(parents=True)
         self.enterContext(patch.multiple(capture, APP=app, WEB=self.web))
@@ -151,7 +153,8 @@ class CaptureWeb(unittest.TestCase):
         self.assertEqual(cwd, capture.APP)
         folder = cwd / Path(cmd[cmd.index('-o') + 1])
         (folder / 'assets').mkdir(parents=True, exist_ok=True)
-        for name in ('main.dart.js', 'flutter_bootstrap.js', 'index.html', 'pod_host.js',
+        (folder / 'index.html').write_bytes((cwd / 'web/index.html').read_bytes())
+        for name in ('main.dart.js', 'flutter_bootstrap.js', 'capsule_host.js',
                      'assets/FontManifest.json', 'assets/extra'):
             (folder / name).write_text('built', encoding='utf-8')
 

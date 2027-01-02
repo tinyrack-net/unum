@@ -55,7 +55,7 @@ def shell():
     template = dart.split('Future<String> _shell(', 1)[1].split("return '''", 1)[1].split("'''", 1)[0]
     host, action, layout, script = [
         (APP / 'web' / f'{name}.js').read_text(encoding='utf-8')
-        for name in ('pod_host', 'pod_action', 'pod_layout', 'capture_renderer')
+        for name in ('capsule_host', 'capsule_action', 'capsule_layout', 'capture_renderer')
     ]
     script = script.replace('/*ACTION*/null', action, 1).replace('/*LAYOUT*/null', layout, 1)
     for name, source in [('host', host), ('script', script)]:

@@ -8,17 +8,12 @@ import re
 import shutil
 import subprocess as sp
 import tomllib
-import uuid
 from pathlib import Path
 
-from integration import selection, jobs
 from integration_suites import ENVD_SUITES, SUITES, unsupported
 from integration_resources import describe
-import native_integration as host
 import verify_policy as policy
 from verify_host import setup
-from verify_metrics import Metrics
-from verify_runner import execute
 
 if __name__ == "__main__":
     setup()
@@ -30,30 +25,29 @@ PACKAGES = {
 
 
 def changed(base):
-    def git(*args):
-        return sp.check_output(["git", *args]).decode().rstrip("\0\n")
+    from concurrent.futures import ThreadPoolExecutor
 
-    if not base:
-        base = (
-            "main"
-            if sp.run(
-                ["git", "rev-parse", "-q", "--verify", "refs/heads/main"],
-                stdout=sp.DEVNULL,
-                check=False,
-            ).returncode
-            == 0
-            else "HEAD"
-        )
-    ancestor = git("merge-base", base, "HEAD")
-    return sorted(
-        set(
-            filter(
-                None,
-                git("diff", "--no-renames", "--name-only", "-z", ancestor).split("\0")
-                + git("ls-files", "--others", "--exclude-standard", "-z").split("\0"),
-            )
-        )
-    )
+    def tracked():
+        # Compare the working tree directly to the merge base, not the index.
+        args = ['git', 'diff', '--no-renames', '--name-only', '-z', '--merge-base']
+        if base:
+            if base.startswith('-'):
+                raise SystemExit('Expected a Git revision for --base')
+            return sp.check_output([*args, base, '--'])
+        try:
+            return sp.check_output([*args, 'refs/heads/main', '--'], stderr=sp.PIPE)
+        except sp.CalledProcessError as exc:
+            # A single-branch checkout may have no main. Never suppress a
+            # real diff error (including unrelated or shallow histories).
+            if sp.run(['git', 'rev-parse', '-q', '--verify', 'refs/heads/main'],
+                      stdout=sp.DEVNULL).returncode != 1:
+                raise SystemExit(exc.stderr.decode(errors='replace')) from exc
+            return sp.check_output([*args, 'HEAD', '--'])
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        others = pool.submit(sp.check_output, ['git', 'ls-files', '--others', '--exclude-standard', '-z'])
+        paths = tracked() + others.result()
+    return sorted(set(paths.decode().split('\0')) - {''})
 
 
 L10N = Path("app/lib/src/l10n/generated/app_localizations.dart")
@@ -150,7 +144,7 @@ def _rules(files):
                         "android_test": ["android"],
                         "desktop_test": ["desktop-linux", "desktop-windows"],
                         "page_turns": ["android", "desktop-linux", "desktop-windows"],
-                        "pod_native": ["android", "desktop-linux", "desktop-windows"],
+                        "capsule_native": ["android", "desktop-linux", "desktop-windows"],
                     }.get(p.stem, ["desktop-linux"])
                 )
                 continue
@@ -162,6 +156,10 @@ def _rules(files):
                 continue
             if f.startswith("app/lib/src/pages/") or f == "app/lib/src/settings_framework.dart":
                 tasks.update(["flutter:settings_architecture", "flutter:ui_contracts"])
+            if f.startswith('app/lib/src/protocol/'):
+                tasks.update(['rust:unum-proto', 'e2e', 'flutter:graph:' + f])
+            if f.startswith('app/lib/src/session/') or p.name == 'session.dart':
+                tasks.update(policy.flutter('session_contract session_outage conversation_paging connect_app_session'))
             if tests := policy.domain(f):
                 tasks.update(policy.flutter(tests))
                 if p.name == 'core_client.dart':
@@ -240,6 +238,8 @@ def _rules(files):
             else:
                 tasks.add("flutter:all")
                 tasks.add("capture:chat.new")
+        elif f.startswith('tools/rebaseline/'):
+            tasks.update(['scripts', 'rebaseline', 'external'])
         elif f.startswith("crates/"):
             crate = p.parts[1]
             tasks.add("rust:" + PACKAGES.get(crate, "all"))
@@ -248,10 +248,12 @@ def _rules(files):
                 "crates/core/src/api.rs",
                 "crates/core/src/chat.rs",
                 "crates/core/src/agent.rs",
-            ) or p.stem == "queue":
+            ) or p.stem == "queue" or f.startswith((
+                'crates/core/src/api/', 'crates/core/src/chat/', 'crates/core/src/agent/',
+            )):
                 tasks.add("queue")
             if crate == "proto":
-                tasks.update(["dart", "flutter:core_client", "e2e"])
+                tasks.update(["dart", "flutter:core_client", "flutter:app_protocol", "e2e"])
             if p.name in ("accounts.rs", "tenants.rs", "suspension.rs", "oidc.rs"):
                 tasks.add("accounts")
             if "migration" in f or p.name in ("db.rs", "store.rs"):
@@ -295,7 +297,9 @@ def _rules(files):
                 tasks.add('browser')
             if f == "scripts/ui/env_fixture.py":
                 tasks.update(ENVD_SUITES)
-            if f == 'scripts/ui/account_fixture.py':
+            if f == 'scripts/ui/status.json':
+                tasks.update(['rust:unum-proto', 'flutter:app_protocol'])
+            if f in ('scripts/ui/account_fixture.py', 'scripts/ui/status.json'):
                 tasks.update(['ui-models', 'ui-motion'])
             if f == "scripts/ui/chat_drop.py":
                 tasks.add("ui-drop")
@@ -329,42 +333,48 @@ def _rules(files):
 def coverage(files):
     """Union per-input reasons. A narrower rule must never subtract another file's checks."""
     reasons = {}
-    graph = None
+    graph_inputs = []
+
+    def add(path, task, why):
+        reasons.setdefault(task, set()).add((path, why))
+
     for path in sorted(set(files)):
         base = _rules([path])
 
-        def add(task, why):
-            reasons.setdefault(task, set()).add((path, why))
-
         for task in base:
             if not task.startswith('flutter:graph:'):
-                add(task, 'domain contract' if policy.domain(path) else 'path rule')
+                add(path, task, 'domain contract' if policy.domain(path) else 'path rule')
         if path in policy.RENDERER_INPUTS:
-            add('renderer', 'offline browser isolation')
+            add(path, 'renderer', 'offline browser isolation')
         if policy.audit(path):
-            add('flutter:demo_scenarios', 'shared UI audit')
+            add(path, 'flutter:demo_scenarios', 'shared UI audit')
         elif path.startswith(('app/lib/src/pages/', 'app/lib/src/chat/')) and not policy.domain(path):
-            add('flutter:demo_scenarios', 'final screen audit')
+            add(path, 'flutter:demo_scenarios', 'final screen audit')
         if policy.screen(path):
-            add('surfaces', 'rendered interaction contract')
+            add(path, 'surfaces', 'rendered interaction contract')
         if not path.startswith('app/lib/') or not path.endswith('.dart'):
             continue
         if not Path(path).is_file():
-            add('flutter:all', 'deleted or unknown input')
+            add(path, 'flutter:all', 'deleted or unknown input')
             continue
-        if graph is None:
-            graph = import_graph()
+        graph_inputs.append((path, 'flutter:graph:' + path in base or path in policy.SHARED_UI))
+    # A complete widget run already subsumes every importer. Keep other
+    # domains and their reasons even if the broad input sorts last.
+    if 'flutter:all' in reasons:
+        return {k: v for k, v in reasons.items() if not k.startswith('flutter:') or k == 'flutter:all'}
+    if not graph_inputs:
+        return reasons
+    graph = import_graph()
+    for path, transitive in graph_inputs:
         direct = widget_users([path], graph, direct=True)
         for name in direct:
-            add('flutter:' + ('demo_core' if name == 'demo' else name), 'direct import')
-        if 'flutter:graph:' + path in base or path in policy.SHARED_UI:
+            add(path, 'flutter:' + ('demo_core' if name == 'demo' else name), 'direct import')
+        if transitive:
             for name in widget_users([path], graph):
                 if name == 'demo_scenarios' and policy.domain(path):
                     continue
                 if name not in direct:
-                    add('flutter:' + ('demo_core' if name == 'demo' else name), 'transitive import')
-    if 'flutter:all' in reasons:
-        reasons = {k: v for k, v in reasons.items() if not k.startswith('flutter:') or k == 'flutter:all'}
+                    add(path, 'flutter:' + ('demo_core' if name == 'demo' else name), 'transitive import')
     return reasons
 
 
@@ -417,7 +427,7 @@ def commands(tasks, check, *, local=False, transport="container"):
         tasks = [
             t
             for t in tasks
-            if t.startswith("capture:") or t in ("scripts", "external", "l10n", "surfaces", "accounts", "workflows", "compose", "mock-contract")
+            if t.startswith("capture:") or t in ("scripts", "external", "l10n", "surfaces", "accounts", "workflows", "compose", "mock-contract", "rebaseline")
         ]
     if "full" in tasks:
         tasks = sorted((set(tasks) - {"full"}) | {"dart", "scripts", "rust:all", "compose"})
@@ -436,25 +446,12 @@ def commands(tasks, check, *, local=False, transport="container"):
                 "test_*.py",
             ],
         )
-        for script in [
-            "check",
-            "test",
-            "test.sh",
-            "clean",
-            "capture",
-            "windows-test.sh",
-            "android-test.sh",
-            "desktop-build.sh",
-            "desktop-windows.sh",
-            "browser-check.sh",
-            "stack.sh",
-            "ui/dev.sh",
-            "external-check.sh",
-            "ui-check",
-            "toolchain.sh",
-        ]:
-            if has_bash() and Path("scripts", script).exists():
-                yield ".", ["bash", "-n", "scripts/" + script]
+        yield '.', ['python3', 'scripts/verify.py', 'test', '--plan', 'rust:unum-proto', 'flutter:loading']
+        if has_bash():
+            scripts = Path('scripts')
+            wrappers = [scripts / name for name in ('check', 'test', 'clean', 'capture', 'ui-check', 'test-migrations')]
+            for script in sorted([*wrappers, *scripts.rglob('*.sh')]):
+                yield '.', ['bash', '-n', script.as_posix()]
     if "compose" in tasks:
         yield (
             ".",
@@ -487,41 +484,49 @@ def commands(tasks, check, *, local=False, transport="container"):
         if len(locales) != 3 or not all(x == locales[0] for x in locales):
             raise SystemExit("Locale keys differ")
     flutter = "surfaces" in tasks or any(t.startswith(("flutter:", "capture:")) for t in tasks)
-    if "dart" in tasks or flutter or "l10n" in tasks:
-        # A fresh worktree has no package config; without it dart format falls
-        # back to the default language version and reports every file.
-        if not PACKAGE_CONFIG.exists():
-            yield "app", ["flutter", "pub", "get", "--enforce-lockfile"]
-    if "l10n" in tasks:
-        yield "app", ["flutter", "gen-l10n"]
-    elif "dart" in tasks or flutter:
-        # Nor generated localizations; every Dart step needs them.
-        if not L10N.exists():
-            yield "app", ["flutter", "gen-l10n"]
-    if "dart" in tasks or (check and flutter):
+    analyze = 'dart' in tasks or (check and flutter)
+    if analyze or flutter or 'l10n' in tasks:
+        # Resolve once before formatting; analyze and tests reuse the same
+        # locked packages. Focused widget runs retain their quick-mode guard.
+        if analyze or not PACKAGE_CONFIG.exists():
+            yield 'app', ['flutter', 'pub', 'get', '--enforce-lockfile']
+        if 'l10n' in tasks or not L10N.exists():
+            yield 'app', ['flutter', 'gen-l10n']
+    if analyze:
         yield (
             "app",
-            ["dart", "format", "--output=none", "--set-exit-if-changed", "lib", "test"],
+            ["dart", "format", "--output=none", "--set-exit-if-changed", "lib", "test", "integration_test"],
         )
         yield ".", ["python3", "scripts/check_queries.py"]
-        yield "app", ["flutter", "analyze"]
+        yield "app", ["flutter", "analyze", "--no-pub"]
         yield ".", ["scripts/ui-check", "--strict"]
+    if 'rust:all' in tasks:
+        yield '.', ['cargo', 'fmt', '--all', '--check']
+    rust = set()
     for t in tasks:
         kind, _, arg = t.partition(":")
         if kind == "rust" and arg in {*PACKAGES.values(), "all"}:
-            scope = ["-p", arg] if arg != "all" else ["--workspace"]
-            yield (
-                ".",
-                ["cargo", "fmt", *(scope if arg != "all" else ["--all"]), "--check"],
-            )
-            yield ".", ["cargo", "check" if check else "test", *scope]
+            if arg in rust:
+                continue
+            rust.add(arg)
+            # Workspace formatting subsumes package formatting, but isolated
+            # builds still catch feature-unification mistakes.
+            if arg == 'all':
+                if check:
+                    yield '.', ['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings']
+                else:
+                    yield '.', ['cargo', 'test', '--locked', '--workspace']
+            else:
+                if 'rust:all' not in tasks:
+                    yield '.', ['cargo', 'fmt', '-p', arg, '--check']
+                yield '.', ['cargo', 'check' if check else 'test', '-p', arg]
         elif kind == "flutter":
             tests.extend(widgets(arg))
         elif kind == "capture" and arg:
             captures.append(arg)
         elif t.split("*")[0] in (SUITES | {"mock-envd"}) and re.fullmatch(r"[\w-]+(?:\*[1-9]\d*)?", t):
             suites.append(t)
-        elif t not in ("surfaces", "scripts", "dart", "compose", "l10n", "workflows", "accounts", "renderer", "mock-contract"):
+        elif t not in ("surfaces", "scripts", "dart", "compose", "l10n", "workflows", "accounts", "renderer", "mock-contract", "rebaseline"):
             raise SystemExit("Unknown target: " + t)
     if check:
         return
@@ -532,7 +537,12 @@ def commands(tasks, check, *, local=False, transport="container"):
     if "flutter:all" in tasks:
         tests = []
     if tests or "flutter:all" in tasks:
-        yield "app", ["flutter", "test", *sorted(set(tests))]
+        no_pub = ["--no-pub"] if analyze else []
+        yield "app", ["flutter", "test", *sorted(set(tests)), *no_pub]
+    if 'rebaseline' in tasks:
+        # Local rehearsals can never select a service or an apply command.
+        yield '.', ['uv', 'run', '-q', 'tools/rebaseline/run.py', 'test']
+        yield '.', ['uv', 'run', '-q', 'tools/rebaseline/test_objects.py']
     if 'renderer' in tasks:
         yield '.', ['uv', 'run', '-q', 'scripts/ui/renderer_gate.py']
     if captures or "surfaces" in tasks:
@@ -585,13 +595,8 @@ def main():
     if args.full and not args.with_docker and not args.plan:
         parser.error('--full includes container and native application checks; confirm with --full --with-docker or use --profile native')
     transport = 'container' if args.full or args.with_docker or args.profile in ('release', 'external', 'container') else 'native'
-    if args.targets and args.mode == 'check' and any(t.split('*')[0] in (SUITES | {'mock-envd', 'mock-contract', 'renderer', 'accounts', 'surfaces'}) for t in args.targets):
+    if args.targets and args.mode == 'check' and any(t.split('*')[0] in (SUITES | {'mock-envd', 'mock-contract', 'renderer', 'accounts', 'surfaces', 'rebaseline'}) for t in args.targets):
         parser.error('use test rather than check to run integration suites')
-    if transport == 'native' and args.targets:
-        for target in args.targets:
-            name = target.partition('*')[0]
-            if name in host.CONTAINER_ONLY or name in ('compose', 'full'):
-                parser.error(f'{name} needs --profile {"external" if name == "external" else "container"} or --with-docker')
     if args.iterate and (args.targets or args.quick or args.full or args.with_docker or args.mode != 'test'):
         parser.error('--iterate only applies to automatic local tests')
     if args.full and args.targets:
@@ -616,6 +621,16 @@ def main():
     later = sorted(reasons.keys() - scope.keys())
     tasks = ["full"] if args.full else args.targets or sorted(scope)
     local = transport == 'native'
+    # Keep SDK-only and empty plans independent of the stack and HTTP runners.
+    suites = {t.partition('*')[0] for t in tasks} & (SUITES | {'mock-envd'})
+    if suites or 'mock-contract' in tasks or ('full' in tasks and not local):
+        from integration import jobs, selection
+        import native_integration as host
+    if local and args.targets:
+        for target in args.targets:
+            name = target.partition('*')[0]
+            if name in ('compose', 'full') or (name in suites and name in host.CONTAINER_ONLY):
+                parser.error(f'{name} needs --profile {"external" if name == "external" else "container"} or --with-docker')
     automatic = not (args.targets or args.full)
     tasks, deferred = local_plan(tasks) if local and automatic else (tasks, [])
     if local and not automatic and 'scripts' in tasks:
@@ -647,7 +662,7 @@ def main():
             print('Why: explicit scope replaces automatic selection')
     if deferred:
         print("Deferred (not run):", *deferred, flush=True)
-        native_targets = sorted(t for t in set(deferred) & host.NATIVE if not unsupported(t))
+        native_targets = sorted(t for t in suites.intersection(deferred) if t in host.NATIVE and not unsupported(t))
         if native_targets:
             print('Native candidates (choose one; no Docker):', *native_targets, flush=True)
         print("Review Docker targets: python scripts/verify.py", args.mode, "--with-docker --plan",
@@ -664,9 +679,11 @@ def main():
         if 'full' in tasks:
             print('Full container regression includes Flutter, renderer and host-native checks;',
                   'external included.' if 'external' in tasks else 'external is separate.')
+        if 'rebaseline' in tasks and args.mode == 'test':
+            print('Resources rebaseline: synthetic PostgreSQL 18.7+ with pg_trgm, Moto S3, pinned Git history')
         if 'renderer' in tasks and args.mode == 'test':
             print('Resources renderer: isolated local Chromium; no web build or Docker')
-        for suite in sorted({t.split('*')[0] for t in [*tasks, *deferred]} & (SUITES | {'mock-envd'})):
+        for suite in sorted(suites.difference(foreign)):
             detail = host.describe(suite) if local and suite in host.NATIVE else 'container: ' + describe(suite)
             print('Resources', suite + ':', detail)
     plan = list(commands(tasks, args.mode == "check", local=local, transport=transport))
@@ -701,6 +718,10 @@ def main():
         for cwd, cmd in plan:
             print(cwd, *cmd, flush=True)
         return
+    import uuid
+    from verify_metrics import Metrics
+    from verify_runner import execute
+
     run = Path("out/runs") / uuid.uuid4().hex[:12]
     mode = "iterate" if args.iterate else "quick" if args.quick else args.mode
     metrics = Metrics(run, mode, tasks, [*deferred, *later, *foreign, *apple])

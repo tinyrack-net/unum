@@ -110,6 +110,7 @@ class Contract(unittest.TestCase):
             connect.assert_called_once_with(BASE, '/envd/connect?name=test-linux', 'fixture')
             hello, ok, err = [json.loads(call.args[0]) for call in ws.send.call_args_list]
             self.assertEqual(hello['type'], 'hello')
+            self.assertEqual(hello['protocol_version'], 1)
             self.assertEqual(hello['env_name'], env_fixture.NAME)
             self.assertTrue(hello['read_bytes'] and hello['create_dir'] and hello['search_dirs'])
             self.assertFalse(hello['write_bytes'])

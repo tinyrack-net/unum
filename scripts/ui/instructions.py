@@ -502,7 +502,7 @@ async def main():
                 assert e2e.answer((await e2e.chat(token, '@say {{system}}'))[1]) == baseline
                 assert (await c.delete('prompts')).raise_for_status().json() == current
                 print('ok   switching developer options off resets prompts after consent', flush=True)
-                await visit('/settings/notes/browse')
+                await visit('/notes')
                 await host.get_by_role('button', name='New note').first.wait_for()
                 note = (await c.post('notes', json={'title': 'Remote note', 'content': 'From another device'})).raise_for_status().json()
                 await host.get_by_role('button', name=re.compile('Remote note')).first.wait_for()

@@ -1,4 +1,4 @@
-// node scripts/ui/pod_stream.cjs (Playwright, or PROBE_PLAYWRIGHT pointing at playwright-core)
+// node scripts/ui/capsule_stream.cjs (Playwright, or PROBE_PLAYWRIGHT pointing at playwright-core)
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require(process.env.PROBE_PLAYWRIGHT || 'playwright');
@@ -14,7 +14,7 @@ async function mount(page, internet = false, capture = false) {
     window.release = null;
     const bundle = {html:'', css:'', js:'window.ready = true', internet};
     const routes = new Map();
-    window.dispose = unumMountPod(frame, JSON.stringify(bundle), async data => {
+    window.dispose = unumMountCapsule(frame, JSON.stringify(bundle), async data => {
       if (busy++) overlap++;
       const packet = JSON.parse(data);
       calls.push(packet);
@@ -53,7 +53,7 @@ async function mount(page, internet = false, capture = false) {
 }
 
 async function test(page) {
-  await page.addScriptTag({path:path.resolve(__dirname, '../../app/web/pod_host.js')});
+  await page.addScriptTag({path:path.resolve(__dirname, '../../app/web/capsule_host.js')});
   let frame = await mount(page);
   assert.deepEqual(await frame.evaluate(async () => {
     window.response = await fetch('/api/long');

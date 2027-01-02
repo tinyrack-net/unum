@@ -20,7 +20,7 @@ text on the dark theme shows up, and it fails the run.
 """
 
 from mock_fixture import require_mock_url
-from account_fixture import account as fixture_account
+from account_fixture import account as fixture_account, status as fixture_status
 import asyncio
 import env_fixture
 import pathlib
@@ -316,10 +316,10 @@ async def capsule_project(page):
         await route.fulfill(json={'name':'math', 'stored_keys':0, 'revision':3,
                                   'manifest':{'tools':tools}, 'files':files})
     async def library(route):
-        await route.fulfill(json=[dict(
+        await route.fulfill(json={'items': [dict(
             id='math', title='math', revision=3, generation=0, tools=list(tools),
             has_view=False, has_browser=False, browser=False, internet=False, personal_data=False,
-        )])
+        )]})
     await page.route('**/api/capsules/-/library*', library)
     await page.route('**/api/capsules/math', project)
     await page.goto(BASE + '/capsules/math')
@@ -487,8 +487,7 @@ async def main():
         )
         if PART == 'capsules':
             from urllib.parse import urlsplit
-            responses = {'/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
-                         llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+            responses = {'/api/me': fixture_account(), '/api/status': fixture_status(), '/api/projects': {'items': []},
                          '/api/settings/chat': dict(defaultSendMode='steer', steeringMode='all', followUpMode='one-at-a-time'),
                          '/api/schedules/unread': 0, '/api/settings/features': {}, '/api/capsules':['math'],
                          '/api/agents': dict(revision=0, default_id='unum', agents=[dict(

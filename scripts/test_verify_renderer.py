@@ -22,7 +22,7 @@ class RendererGate(unittest.TestCase):
         self.assertNotIn('/*ACTION*/null', html)
         self.assertNotIn('/*LAYOUT*/null', html)
         self.assertIn("connect-src 'none'", html)
-        for name in ('pod_host', 'pod_action', 'pod_layout'):
+        for name in ('capsule_host', 'capsule_action', 'capsule_layout'):
             source = (gate.APP / 'web' / f'{name}.js').read_text(encoding='utf-8')
             self.assertIn(source.replace('</script>', r'<\/script>'), html)
 

@@ -33,10 +33,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s scripts -p "test_verify*.py"
-      - run: python scripts/test_capture_contract.py
-      - run: python -m unittest discover -s scripts -p "test_ui_check.py"
-      - run: python scripts/verify.py test --plan rust:unum-proto flutter:loading
+      - run: python scripts/verify.py test scripts
 
   version:
     runs-on: ubuntu-24.04
@@ -53,6 +50,20 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # Pushes can contain many commits; depth 2 need not include before.
+          fetch-depth: 0
+      - name: Require forward-only SQLx histories
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="${PR_BASE:?missing PR base}" ;;
+            push) base="${PUSH_BASE:?missing push base}" ;;
+            workflow_dispatch) base='HEAD^1' ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/check_migrations.py --base "$base"
       - run: python3 scripts/release/test_release.py
       - run: /usr/bin/python3 scripts/release/test_attach.py
       - run: /usr/bin/python3 scripts/release/test_sign_updates.py
@@ -63,30 +74,43 @@ jobs:
   rust:
     needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0 # rebaseline reads the exact pre-transition Git blobs
       - run: rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: python3 scripts/verify.py check rust:all
       - name: Prepare test dependencies in the runner workspace
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/pg-tests"
-          "$RUNNER_TEMP/pg-tests/bin/pip" install --only-binary=:all: 'psycopg[binary]>=3.2' 'websockets>=14' argon2-cffi cryptography
+          "$RUNNER_TEMP/pg-tests/bin/pip" install --only-binary=:all: 'psycopg[binary]==3.3.11' 'websockets>=15' cryptography
           echo "$RUNNER_TEMP/pg-tests/bin" >> "$GITHUB_PATH"
-          # Use the runner's PostgreSQL 18 installation if present. Otherwise
-          # download authenticated PGDG packages into a private apt directory.
-          if test -x /usr/lib/postgresql/18/bin/initdb; then
-            echo 'UNUM_TEST_PG_ROOT=/usr' >> "$GITHUB_ENV"
-          else
+          # Use only a complete PG18 installation. The original 0034 migration
+          # installs trusted pg_trgm as the ordinary owner in a private cluster.
+          test "$(id -u)" != 0
+          complete() {
+            local root=$1 tool version
+            for tool in postgres initdb pg_ctl pg_dump pg_restore; do
+              # Earlier pg_dump output differs from the reviewed 18.7 contract.
+              version=$(LD_LIBRARY_PATH="$root/lib/x86_64-linux-gnu" "$root/lib/postgresql/18/bin/$tool" --version) || return 1
+              [[ "$version" =~ ^[^[:space:]]+\ \(PostgreSQL\)\ 18\.([0-9]+) ]] || return 1
+              (( BASH_REMATCH[1] >= 7 )) || return 1
+              echo "$version"
+            done
+            test -s "$root/share/postgresql/18/extension/pg_trgm.control" &&
+              test -s "$root/lib/postgresql/18/lib/pg_trgm.so"
+          }
+          root=/usr
+          if ! complete "$root"; then
+            # Extract signed packages without installing or starting a service.
             work="$RUNNER_TEMP/unum-pg"
             mkdir -p "$work/lists/partial"
             cd "$work"
@@ -95,23 +119,45 @@ jobs:
             echo "deb [signed-by=$work/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > pgdg.list
             opts=(-o Dir::Etc::sourcelist="$work/pgdg.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$work/lists")
             apt-get "${opts[@]}" update
-            apt-get "${opts[@]}" download postgresql-18 postgresql-client-18
-            # Extracting PGDG packages does not resolve shared library dependencies.
-            # Use Ubuntu's signed archive and keep the library private to the fixture.
+            apt-get "${opts[@]}" download postgresql-18 postgresql-client-18 libpq5
             sudo apt-get update
             apt-get download liburing2
             for package in *.deb; do dpkg-deb -x "$package" .; done
-            LD_LIBRARY_PATH="$work/usr/lib/x86_64-linux-gnu" "$work/usr/lib/postgresql/18/bin/postgres" --version
-            echo "UNUM_TEST_PG_ROOT=$work/usr" >> "$GITHUB_ENV"
+            root="$work/usr"
+            complete "$root"
           fi
+          echo "UNUM_TEST_PG_ROOT=$root" >> "$GITHUB_ENV"
+          bin="$root/lib/postgresql/18/bin"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Test workspace against private PostgreSQL
         run: |
           python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- cargo test --locked --workspace
-          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- python3 -B scripts/test_verify_external.py
+          python3 -B tools/pg-capsule-fixture/workspace.py --root "$UNUM_TEST_PG_ROOT" -- python3 -B scripts/test_verify_external.py PostgresTests
           cargo build --locked -p unum-core --bin unum-server
           python3 -B tools/pg-capsule-fixture/server.py --root "$UNUM_TEST_PG_ROOT" --server target/debug/unum-server
           python3 -B scripts/test_accounts.py
           python3 -B scripts/mock_oidc.py
+      - name: Rehearse portable and original PostgreSQL histories and server upgrades
+        env:
+          PRE_BASELINE: d5bf38147751c2e713e60506c000d94b45c605f9
+        run: |
+          set -euo pipefail
+          new="$GITHUB_WORKSPACE/target/debug/unum-server"
+          # The sandbox inherits this path for the extracted libpq and liburing.
+          export LD_LIBRARY_PATH="$UNUM_TEST_PG_ROOT/lib/x86_64-linux-gnu"
+          export UNUM_REBASELINE_SERVER="$new"
+          python3 -B tools/rebaseline/run.py test
+          python3 -B tools/rebaseline/test_preflight.py "$new"
+          # Keep Cargo fingerprints separate even when Git archive mtimes predate CI caches.
+          old="$RUNNER_TEMP/pre-baseline"
+          mkdir "$old"
+          git --no-replace-objects archive "$PRE_BASELINE" | tar -x -C "$old"
+          (cd "$old" && cargo build --locked -p unum-core --bin unum-server --target-dir "$old/target")
+          python3 -B tools/rebaseline/binaries.py "$old/target/debug/unum-server" "$new"
+          # Exercise the same standalone CLIs and conditional S3 writes over loopback.
+          python3 -m pip install --only-binary=:all: 'moto[server]==5.2.7' 'boto3==1.45.11'
+          python3 -B tools/rebaseline/test_objects.py Objects.test_reject_foreign_legacy Objects.test_failures Objects.test_tombstone_and_missing_thumbnail
+          python3 -B tools/rebaseline/test_s3_http.py "$old/target/debug/unum-server" "$new"
       - name: Verify data upgrades on PostgreSQL
         run: scripts/test-migrations
 
@@ -149,13 +195,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libx11-dev libxi-dev pkg-config xvfb xauth
-      - run: flutter pub get --enforce-lockfile
-      - run: flutter gen-l10n
-      - run: dart format --output=none --set-exit-if-changed lib test integration_test
-      - run: flutter analyze --no-pub
-      - run: flutter pub run tinyrack_ui:tinyrack_ui_check --strict
       # Demo widget tests initialize GTK even on headless Linux runners.
-      - run: xvfb-run -a flutter test --no-pub
+      - name: Verify Flutter and shared UI contracts
+        working-directory: .
+        run: xvfb-run -a python3 scripts/verify.py test dart l10n flutter:all
       # Surface checks stay mandatory, including on main. For visual PRs
       # visual_gate runs them on the exact merge build being compared.
       # Keep the two pinned browsers in their own Playwright venvs.

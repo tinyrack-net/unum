@@ -4,8 +4,8 @@
 # ///
 """Isolated real-server capsule walkthrough. Run from repository root after web and server builds.
 
-Requires a fresh NATIVE_PG_ROOT/ui-pods fixture (see scripts/native_stack.py).
-Run with uv run scripts/ui/pods.py. Never reuse a claimed fixture."""
+Requires a fresh NATIVE_PG_ROOT/ui-capsules fixture (see scripts/native_stack.py).
+Run with uv run scripts/ui/capsules.py. Never reuse a claimed fixture."""
 
 import json
 import os
@@ -22,9 +22,9 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from native_stack import _environment, _postgres, _start, vault_key
 
-OUT = Path("out/pod-browser")
+OUT = Path("out/capsule-browser")
 OUT.mkdir(parents=True, exist_ok=True)
-ROOT = Path("examples/pods/ledger")
+ROOT = Path("examples/capsules/ledger")
 FILES = {
     p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in ROOT.rglob("*") if p.is_file()
 }
@@ -45,18 +45,18 @@ def dependencies(browser):
     page = browser.new_page()
     # Give the sandbox a real parent origin without resolving or fetching any URL.
     page.route("**/*", lambda route: route.abort())
-    page.route("https://pod.invalid/", lambda route: route.fulfill(body="<body></body>", content_type="text/html"))
-    page.goto("https://pod.invalid/")
-    page.add_script_tag(path="app/web/pod_host.js")
+    page.route("https://capsule.invalid/", lambda route: route.fulfill(body="<body></body>", content_type="text/html"))
+    page.goto("https://capsule.invalid/")
+    page.add_script_tag(path="app/web/capsule_host.js")
     for online, wrong_type in [(False, False), (True, False), (True, True)]:
         page.evaluate(
             """([internet,wrong])=>{
-              window.closePod?.(); document.body.replaceChildren();
+              window.closeCapsule?.(); document.body.replaceChildren();
               const frame=document.createElement('iframe');
               const assets={internet,html:'<link rel="stylesheet" href="./app.css"><script src="/app.js"></script><script src="app.js"></script><script src="https://cdn.example.org/a.js"></script><link rel="stylesheet" href="https://cdn.example.org/b.css"><main></main>',
                 css:'main{margin:9px}',js:`document.querySelector('main').textContent+=window.marker||'offline'`};
               window.paths=[];
-              window.closePod=unumMountPod(frame,JSON.stringify(assets),async data=>{
+              window.closeCapsule=unumMountCapsule(frame,JSON.stringify(assets),async data=>{
                 const path=JSON.parse(data)[2]; paths.push(path);
                 return JSON.stringify(path.endsWith('.js')?
                   [200,wrong?'text/plain':'text/javascript',"window.marker='ready'"]:
@@ -91,7 +91,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
             ("admin@localhost.invalid",),
         ).fetchone()
         if not account:
-            raise RuntimeError("Missing synthetic primary owner in the ui-pods fixture")
+            raise RuntimeError("Missing synthetic primary owner in the ui-capsules fixture")
         owner = account[0]
         con.execute("INSERT INTO public.capsule_ids(owner_id,id) VALUES (%s,%s)", (owner, key))
         con.execute(
@@ -169,8 +169,8 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         assert not page.locator("iframe").count()
         launch.click()
         confirm.click()
-        pod = page.frame_locator("iframe")
-        expect(pod.locator("#total")).to_have_text("0원")
+        capsule = page.frame_locator("iframe")
+        expect(capsule.locator("#total")).to_have_text("0원")
         frame = next(f for f in page.frames if f.url == "about:srcdoc")
         assert frame.evaluate(
             """()=>{try{parent.document.title;return false}catch{}return self.origin==='null' && localStorage===undefined && indexedDB===undefined && document.documentElement.scrollWidth<=innerWidth}"""
@@ -181,34 +181,34 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         # Enter the fixture through the actual view. Only this frame retains rows.
         total = 0
         for item, amount in SEED:
-            pod.locator("#add").click()
-            pod.locator("#item").fill(item)
-            pod.locator("#amount").fill(str(amount))
-            pod.locator("#save").click()
+            capsule.locator("#add").click()
+            capsule.locator("#item").fill(item)
+            capsule.locator("#amount").fill(str(amount))
+            capsule.locator("#save").click()
             total += amount
-            expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+            expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
         shot("04-home")
-        pod.locator("#filters").get_by_text("교통", exact=True).click()
-        expect(pod.locator("#list li")).to_have_count(2)
+        capsule.locator("#filters").get_by_text("교통", exact=True).click()
+        expect(capsule.locator("#list li")).to_have_count(2)
         shot("05-filter")
-        pod.locator("#filters").get_by_text("전체", exact=True).click()
-        pod.locator("#sort").select_option(label="높은 금액순")
-        expect(pod.locator("#list li").first).to_contain_text("마트")
+        capsule.locator("#filters").get_by_text("전체", exact=True).click()
+        capsule.locator("#sort").select_option(label="높은 금액순")
+        expect(capsule.locator("#list li").first).to_contain_text("마트")
         shot("06-sort")
-        pod.locator("#summary").click()
-        expect(pod.locator("#insights")).to_be_visible()
+        capsule.locator("#summary").click()
+        expect(capsule.locator("#insights")).to_be_visible()
         shot("07-insights")
         if w < 600:
             frame.evaluate("window.scrollTo(0,document.body.scrollHeight)")
             shot("08-breakdown")
-        pod.locator("#add").click()
-        pod.locator("#item").fill("저녁 식사")
-        pod.locator("#amount").fill("18500")
+        capsule.locator("#add").click()
+        capsule.locator("#item").fill("저녁 식사")
+        capsule.locator("#amount").fill("18500")
         shot("09-add")
-        pod.locator("#save").click()
+        capsule.locator("#save").click()
         total += 18500
-        expect(pod.locator("#total")).to_have_text(f"{total:,}원")
-        expect(pod.locator("#list li").first).to_contain_text("저녁")
+        expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
+        expect(capsule.locator("#list li").first).to_contain_text("저녁")
         shot("10-calculated")
         assert summary()["revision"] == original["revision"] + 1
         response = client.post(api + "/http", json={
@@ -218,7 +218,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         total = 0  # All subsequent launches must be empty.
         visit()
         btn("캡슐 열기").click()
-        expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+        expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
         page.get_by_role("button", name=re.compile("뒤로|돌아")).first.click()
         expect(page.locator("iframe")).to_have_count(0)
         expect(launch).to_be_enabled()
@@ -226,7 +226,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         if mode == "desktop":
             # Another client revokes while the viewer is open. The next request must fail closed.
             launch.click()
-            expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+            expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
             approved = summary()
             client.put(
                 api + "/permissions",
@@ -258,7 +258,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         btn(name).click()
         if mode == "desktop":
             confirm.click()
-        expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+        expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
         shot("direct-launch")
         btn("뒤로").last.click()
         options.wait_for()
@@ -342,7 +342,7 @@ def test(browser, base, client, token, db, mode, w, h, theme):
         assert not approved["personal_data"] and approved["browser"] and approved["internet"]
         expect(launch).to_be_enabled()
         launch.click()
-        expect(pod.locator("#total")).to_have_text(f"{total:,}원")
+        expect(capsule.locator("#total")).to_have_text(f"{total:,}원")
         frame = next(f for f in page.frames if f.url == "about:srcdoc")
         assert frame.evaluate("""async () => typeof env === 'undefined' && typeof UNUM === 'undefined'
             && typeof tools === 'undefined' && (await fetch('/api/notes')).status === 404""")
@@ -373,11 +373,11 @@ def run():
         raise RuntimeError("Build the native server and web client first")
     # libpq's PGHOSTADDR or PGSERVICE must not redirect the fixture connection.
     if any(name.upper().startswith("PG") for name in os.environ):
-        raise RuntimeError("Run ui-pods without inherited PG* connection settings")
+        raise RuntimeError("Run ui-capsules without inherited PG* connection settings")
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
         work = Path(tmp)
         env, _ = _environment(os.environ, work)
-        env.update(_postgres(os.environ, "ui-pods"), VAULT_KEY_FILE=vault_key(work))
+        env.update(_postgres(os.environ, "ui-capsules"), VAULT_KEY_FILE=vault_key(work))
         env.update(CORE_SETUP_CODE="TEST-ONLY", BROWSER_BACKEND="disabled", RUST_LOG="unum_server=info")
         port = _start(
             cleanup, work, env, "unum-server",
@@ -396,7 +396,7 @@ def run():
                         "email": "admin@localhost.invalid",
                         "setup_code": "TEST-ONLY",
                         "password": "00000000",
-                        "device_name": "pod-test",
+                        "device_name": "capsule-test",
                         "permission_mode": "smart",
                     },
                 )

@@ -86,7 +86,7 @@ async def main():
     pair = c.post(f"{BASE}/api/envs", headers=h, json={"name":"ui-desktop"}).raise_for_status().json()
     async with websockets.connect(BASE.replace('http','ws',1)+'/envd/connect?name=ui-desktop',
                                   additional_headers={'Authorization':'Bearer '+pair['pairing_token']}) as ws, async_playwright() as p:
-        await ws.send(json.dumps({'type':'hello','env_name':'ui-desktop','envd_version':'test','os':'linux','hostname':'test',
+        await ws.send(json.dumps({'type':'hello','protocol_version':1,'env_name':'ui-desktop','envd_version':'test','os':'linux','hostname':'test',
                                   'mcp':[{'server':'fixture','name':'local_echo','schema':{'type':'object'}}]}))
         b = await p.chromium.launch()
         ctx = await b.new_context(viewport={"width": 1280, "height": 900}, color_scheme="dark")

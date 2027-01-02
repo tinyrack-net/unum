@@ -15,11 +15,12 @@ from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright
 
+from account_fixture import account as fixture_account, status as fixture_status
+
 BASE = sys.argv[1].rstrip('/')
 OUT = Path(sys.argv[2])
 OUT.mkdir(exist_ok=True, parents=True)
-STATUS = dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
-              llm_defaults=dict(base_url='', model='', has_key=False, presets=[]))
+STATUS = fixture_status()
 PAGES = ['boot', 'boot-settings', 'chat', 'project', 'picker', 'skills', 'files', 'mcp', 'environments', 'model', 'notes',
          'scheduled-tasks', 'policy', 'vault', 'agents', 'capsules', 'account', 'skills/example']
 
@@ -50,9 +51,13 @@ async def capture(browser, name, size, theme):
             pass
         elif path == '/api/status':
             return await route.fulfill(json=STATUS)
-        elif path == '/api/conversations' and screen == 'chat':
-            return await route.fulfill(json=[dict(id='example', title='Example chat', created_at=0, updated_at=0)])
-        elif path in ['/api/projects', '/api/conversations']:
+        elif path == '/api/me':
+            return await route.fulfill(json=fixture_account())
+        elif path == '/api/conversations/page' and screen == 'chat':
+            return await route.fulfill(json={'items':[dict(id='example', title='Example chat', created_at=0, updated_at=0)]})
+        elif path in ['/api/projects', '/api/conversations/page']:
+            return await route.fulfill(json={'items':[]})
+        elif path == '/api/conversations':
             return await route.fulfill(json=[])
         elif path == '/api/schedules/unread':
             return await route.fulfill(json=0)
@@ -65,7 +70,7 @@ async def capture(browser, name, size, theme):
         for screen in PAGES:
             gate, pending = asyncio.Event(), asyncio.Event()
             url = {'boot': '/', 'boot-settings': '/settings/skills', 'chat': '/c/example',
-                   'project': '/', 'picker': '/'}.get(screen, '/settings/' + screen)
+                   'project': '/', 'picker': '/', 'capsules': '/capsules'}.get(screen, '/settings/' + screen)
             await page.goto(BASE + url)
             await page.locator('flt-semantics-placeholder').evaluate('el => el.click()', timeout=10000)
             host = page.locator('flt-semantics-host')

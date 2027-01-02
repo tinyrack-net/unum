@@ -1088,7 +1088,7 @@ async def runtime_checks(c: httpx.AsyncClient, token: str, h: dict):
     rejected=await c.post(capsules+'/-/import',headers=h,json=dict(format='unum-capsule-v1',title='Unsupported',files=invalid))
     check(rejected.status_code==400, 'import rejects database declarations')
     check('unsupported' not in before and before==(await c.get(capsules,headers=h)).json(), 'rejected sources install nothing')
-    directory = Path(__file__).resolve().parents[1] / 'examples/pods/ledger'
+    directory = Path(__file__).resolve().parents[1] / 'examples/capsules/ledger'
     files = {f.relative_to(directory).as_posix(): f.read_text(encoding='utf8')
              for f in directory.rglob('*') if f.is_file()}
     # Keep mock chat prompts small and verify literal bytes, not rendered templates.

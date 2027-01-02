@@ -1,9 +1,8 @@
 # /// script
-# dependencies = ["websockets>=14", "argon2-cffi", "psycopg[binary]>=3.2"]
+# dependencies = ["websockets>=14", "psycopg[binary]>=3.2"]
 # ///
 """Isolated multi-user regression. Linux: UNUM_TEST_PG_ROOT=/path/to/pg18/usr uv run scripts/test_accounts.py."""
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -18,9 +17,8 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from uuid import uuid4
 
-from pg_migrations import migrate
+from pg_migrations import SCHEMAS, migrate, migrations
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / (os.getenv('CARGO_TARGET_DIR') or 'target') / 'debug' / (
@@ -113,11 +111,13 @@ def resources(data, pid, config):
             assert 1 <= count <= limit, (name, count)
         assert not pools, pools
         schemas = db.execute('SELECT nspname FROM pg_namespace ORDER BY nspname').fetchall()
-        for schema in ('public', 'unum_hub', 'unum_vault'):
-            ledger = db.execute(f'SELECT version, success FROM {schema}._sqlx_migrations ORDER BY version').fetchall()
-            assert ledger and all(success for _, success in ledger), schema
-            if schema == 'public':
-                assert [v for v, _ in ledger if v <= 67] == list(range(1, 68))
+        ledgers = {}
+        for schema in SCHEMAS:
+            ledger = db.execute(f'SELECT version, description, success, checksum, installed_on '
+                                f'FROM {schema}._sqlx_migrations ORDER BY version').fetchall()
+            assert [row[:4] for row in ledger] == [
+                (v, name, True, checksum) for v, name, _, checksum in migrations(schema)], schema
+            ledgers[schema] = ledger
     proc = Path('/proc') / str(pid)
     if proc.exists():
         for children in proc.glob('task/*/children'):
@@ -125,7 +125,7 @@ def resources(data, pid, config):
                 assert not children.read_text(encoding='utf-8').strip(), 'unexpected server child'
             except FileNotFoundError:  # short-lived worker thread
                 pass
-    return files, schemas
+    return files, schemas, ledgers
 
 
 class AccountResources(unittest.TestCase):
@@ -145,7 +145,7 @@ class AccountResources(unittest.TestCase):
 
 
 def main_and_chats(rows):
-    # 0052 creates exactly one permanent global conversation per owner.
+    # Exactly one permanent global conversation per owner.
     main, = [c for c in rows if c['is_main'] is True]
     assert main['title'] == 'Unum' and main.get('project') is None and main['id']
     assert len({c['id'] for c in rows}) == len(rows)
@@ -153,45 +153,20 @@ def main_and_chats(rows):
     return main['id'], [c['id'] for c in rows if not c['is_main']]
 
 
-def upgrade(data, config):
+def reject_modified_baseline(data, config):
     import psycopg
-    # Build a genuine pre-account schema, including SQLx's migration ledger.
-    from argon2 import PasswordHasher
-    password, token = secrets.token_urlsafe(), secrets.token_hex(32)
-    chat, session = str(uuid4()), str(uuid4())
-    provider = dict(id=str(uuid4()), name='Legacy', preset='openai-responses', base_url='https://api.openai.com/v1',
-                    model='legacy-model', credential=None, bearer=False, header_names=[])
     with psycopg.connect(config['DATABASE_URL']) as db:
-        migrate(db, 38)
-        db.cursor().executemany('INSERT INTO settings VALUES (%s,%s)', [
-            ('setup_completed', 'true'), ('llm', json.dumps(dict(providers=[provider], default_id=provider['id']))),
-            ('admin_password_hash', json.dumps(PasswordHasher().hash(password)))])
-        now = int(time.time())
-        db.execute("INSERT INTO sessions VALUES (%s, 'legacy', %s, %s, %s, NULL)",
-                   (session, hashlib.sha256(token.encode()).hexdigest(), now, now))
-        db.execute("INSERT INTO conversations(id,title,created_at,updated_at) VALUES (%s, 'legacy', %s, %s)",
-                   (chat, now, now))
-    email = 'legacy@example.test'
-    before_restart = None
-    for initial in (email, 'ignored@example.test'):
-        directory = data.parent / 'restart' if before_restart else data
-        with server(directory, secrets.token_hex(12), CORE_INITIAL_EMAIL=initial, **config) as (addr, _):
-            api = client(addr)
-            me = api('me', token)
-            assert me['role'] == 'admin' and me['email'] == email
-            assert api('admin/users', token) == [me]
-            main, regular = main_and_chats(api('conversations', token))
-            assert regular == [chat] and main != chat
-            if before_restart is not None:
-                assert main == before_restart
-            before_restart = main
-            llm = api('settings/providers', token)
-            assert llm['default_model'] == dict(provider=provider['id'], model='legacy-model')
-            assert [(p['id'], p['name'], p['kind'], p['preset']) for p in llm['providers']] == [
-                (provider['id'], 'Legacy', 'api_key', 'openai')]
-            fresh = api('auth/login', body=dict(email=email, password=password, device_name='new'))
-            assert api('me', fresh['token']) == me
-    print('Legacy PostgreSQL upgrade, password, session and conversation survived restart.')
+        migrate(db)
+        db.execute("UPDATE public._sqlx_migrations SET checksum=decode(repeat('00',48),'hex') WHERE version=1")
+        before = db.execute('SELECT * FROM public._sqlx_migrations ORDER BY version').fetchall()
+    # The private fixture must fail specifically at checksum verification, not at CLI parsing or bind.
+    result = subprocess.run([SERVER, '--listen', '127.0.0.1:0', '--data-dir', data], cwd=ROOT,
+                            env=dict(PATH=os.environ['PATH'], **config), timeout=10,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert result.returncode != 0 and b'migration 1 was previously applied but has been modified' in result.stderr
+    with psycopg.connect(config['DATABASE_URL']) as db:
+        assert db.execute('SELECT * FROM public._sqlx_migrations ORDER BY version').fetchall() == before
+    print('Modified PostgreSQL baseline rejected without rewriting history.')
 
 
 def check(data, config, mock):
@@ -285,11 +260,23 @@ def check(data, config, mock):
             api(path, other, status=404)
             assert api(path, owner) == label.encode()
         files = resources(data, pid, config)
-        with connect(f'ws://{addr}/ws?token={b}') as ws, connect(
-            f'ws://{addr}/envd/connect?name=same', additional_headers={'Authorization': 'Bearer ' + pair}
-        ) as env:
-            env.send(json.dumps(dict(type='hello', env_name='same', os='test',
-                                     hostname='private', envd_version='test')))
+        endpoint = f'ws://{addr}/envd/connect?name=same'
+        headers = {'Authorization': 'Bearer ' + pair}
+        hello = dict(type='hello', env_name='same', os='test', hostname='private', envd_version='test')
+        # An incompatible peer must not consume, replace or revoke the pairing.
+        for incompatible in (hello, dict(hello, protocol_version=2)):
+            with connect(endpoint, additional_headers=headers) as env:
+                assert env.response.headers['x-unum-envd-protocol'] == '1'
+                env.send(json.dumps(incompatible))
+                try:
+                    env.recv(timeout=3)
+                except ConnectionClosed as exc:
+                    assert exc.rcvd and exc.rcvd.code == 1002 and 'Update envd' in exc.rcvd.reason
+                else:
+                    raise AssertionError('incompatible envd accepted')
+            assert api('envs', b)[0]['state'] == 'disconnected'
+        with connect(f'ws://{addr}/ws?token={b}') as ws, connect(endpoint, additional_headers=headers) as env:
+            env.send(json.dumps(dict(hello, protocol_version=1)))
             for _ in range(50):
                 if api('envs', b)[0]['state'] == 'connected':
                     break
@@ -343,7 +330,10 @@ def check(data, config, mock):
         assert main_and_chats(api('conversations', b)) == (member_main, [chat])
         assert main_and_chats(api('conversations', a)) == (admin_main, [])
         assert api('vault/secrets', b)[0]['id'] == secret['id']
-        assert api('settings/providers', b)['providers'][0]['name'] == 'mock'
+        restored = api('settings/providers', b)['providers'][0]
+        assert restored['id'] == provider['id'] and restored['name'] == 'mock'
+        assert api('search?scope=chat&q=isolated', b)['items']
+        assert api('me', login())['id'] == account['id']
         assert len(api('envs', b)) == 1
         api(user, a, {'role': 'admin'}, method='PATCH')
         api('me', b, status=401)
@@ -365,7 +355,7 @@ if __name__ == '__main__':
 
     AccountResources().test_shared_workers()
     with private_database() as (data, config):
-        upgrade(data, config)
+        reject_modified_baseline(data, config)
     with private_database() as (data, config), Server(('127.0.0.1', 0), Handler) as mock:
         thread = threading.Thread(target=mock.serve_forever, daemon=True)
         thread.start()

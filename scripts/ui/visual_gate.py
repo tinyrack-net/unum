@@ -62,16 +62,16 @@ def capture(driver, tree, destination, before=None, *, surface_python=None):
     lock = (app / 'pubspec.lock').read_bytes()
     if (app / 'build').exists() or (app / 'pubspec_overrides.yaml').exists():
         raise SystemExit('Expected fresh app export without dependency overrides')
-    sp.run(['flutter', 'pub', 'get', '--enforce-lockfile'], cwd=app, check=True)
+    sp.run([driver.flutter(), 'pub', 'get', '--enforce-lockfile'], cwd=app, check=True)
     if (app / 'pubspec.lock').read_bytes() != lock:
         raise SystemExit(f'{destination.name} dependency resolution changed pubspec.lock')
-    sp.run(['flutter', 'build', 'web', '--profile', '--no-pub', '--no-web-resources-cdn',
+    sp.run([driver.flutter(), 'build', 'web', '--profile', '--no-pub', '--no-web-resources-cdn',
             '--no-wasm-dry-run', '-t', 'test/capture_scene.dart', '-o', 'build/capture'],
            cwd=app, check=True)
     if (app / 'pubspec.lock').read_bytes() != lock:
         raise SystemExit(f'{destination.name} build changed pubspec.lock')
     with chdir(tree):
-        digest = driver.web_digest(web)
+        digest = driver.web_digest(web, source=app / 'web')
         if not digest:
             raise SystemExit('Incomplete profile build')
         if surface_python:
@@ -79,7 +79,7 @@ def capture(driver, tree, destination, before=None, *, surface_python=None):
                     str(web), str(ROOT / 'out/surfaces')], cwd=ROOT, check=True)
             sp.run([surface_python, '-I', str(ROOT / 'scripts/ui/header_gate.py'),
                     str(web), str(ROOT / 'out/surfaces/headers')], cwd=ROOT, check=True)
-            if driver.web_digest(web) != digest:
+            if driver.web_digest(web, source=app / 'web') != digest:
                 raise SystemExit('Profile build changed during surface checks')
         argv = [*SCENES, '--clock-ms', CLOCK, '--device', 'desktop,tablet,mobile', '--theme', 'light,dark']
         if before is not None:
@@ -115,11 +115,11 @@ def main():
                               cwd=ROOT, text=True).split()
     if parents != [args.base, args.head]:
         raise SystemExit('Expected the PR merge commit with both event parents (fetch-depth: 2)')
-    sdk = json.loads(sp.check_output(['flutter', '--version', '--machine'], cwd=ROOT))
+    driver = load_driver()
+    sdk = json.loads(sp.check_output([driver.flutter(), '--version', '--machine'], cwd=ROOT))
     if sdk['frameworkVersion'] != args.flutter:
         raise SystemExit('Installed Flutter does not match the CI pin')
     os.environ['TZ'] = 'UTC'
-    driver = load_driver()
     output = ROOT / 'out/visual-gate'
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

@@ -3,7 +3,7 @@
 # dependencies = ["playwright", "pillow"]
 # ///
 """Exercise the header chat setup and adaptive composer with browser-only fixtures. No setup or LLM calls."""
-from account_fixture import account as fixture_account
+from account_fixture import account as fixture_account, status as fixture_status
 import asyncio
 from io import BytesIO
 import json
@@ -135,8 +135,7 @@ async def exercise(browser, size, width, height):
     await page.route_web_socket(re.compile(r'/api/events'), lambda ws: None)
     await page.route_web_socket(re.compile(r'/ws(?:\?|$)'), socket)
     responses = {
-        '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
-                            llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+        '/api/me': fixture_account(), '/api/status': fixture_status(), '/api/projects': {'items': []},
         '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
             id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
             allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),

@@ -18,11 +18,11 @@ import tempfile
 import time
 
 from integration_stack import _stop, _lock_path
+from pg_migrations import SCHEMAS, migrations
 from verify_lock import file_lock
 from wal_probe import check_upload_crash
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = ('public', 'unum_hub', 'unum_vault')
 SOCKET = '/var/run/postgresql'
 OVERLAY = """services:
   core:
@@ -213,8 +213,12 @@ class Stack:
         ledgers = {}
         for schema in SCHEMAS:
             ledger = self.pg(f"""SELECT string_agg(version::text || ':' || encode(checksum,'hex'),
+                ',' ORDER BY version), string_agg(extract(epoch FROM installed_on)::text || ':' || execution_time::text,
                 ',' ORDER BY version) FROM {schema}._sqlx_migrations HAVING bool_and(success)""")
             require(ledger, f'Missing or failed {schema} migrations')
+            expected = ','.join(f'{version}:{checksum.hex()}' for version, _, _, checksum in migrations(schema))
+            history, _, timings = ledger.partition('|')
+            require(history == expected and timings, f'Unexpected {schema} migration history')
             ledgers[schema] = ledger
         return ledgers
 

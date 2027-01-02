@@ -21,7 +21,7 @@ SEED = ('mkdir -p /workspace/site/src /workspace/Workspaces/tinyrack/design '
         '/workspace/Documents /workspace/Downloads /workspace/Projects /workspace/backups '
         "/workspace/bin && printf 'Use British spelling.\\n' > /workspace/site/AGENTS.md")
 OS_RELEASE = b'NAME="Unum mock Linux"\nID=unum-fixture\n'
-HELLO = dict(type='hello', env_name=NAME, envd_version='mock', os='linux', hostname='mock-envd',
+HELLO = dict(type='hello', protocol_version=1, env_name=NAME, envd_version='mock', os='linux', hostname='mock-envd',
              home=HOME, create_dir=True, search_dirs=True, read_bytes=True, write_bytes=False)
 
 

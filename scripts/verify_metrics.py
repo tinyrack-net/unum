@@ -7,7 +7,7 @@ import time
 MODES = ('check', 'test', 'quick', 'iterate')
 # Only fixed prefixes from verify.commands; targets may contain user input.
 PREFIXES = (
-    'python3 -m unittest', 'python3 scripts/check_queries.py', 'python3 -c',
+    'python3 -m unittest', 'python3 scripts/verify.py test --plan', 'python3 scripts/check_queries.py', 'python3 -c',
     'bash -n', 'docker compose', 'actionlint', 'dart format', 'scripts/ui-check',
     'cargo fmt', 'cargo check', 'cargo test', 'cargo build', 'cargo clippy',
     'flutter pub get', 'flutter gen-l10n', 'flutter analyze', 'flutter test',

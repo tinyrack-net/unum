@@ -12,7 +12,7 @@ from verify_host import native
 
 ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTIC = re.compile(r'^(ok|FAIL|Not run)|Expected|Actual|reason|Exception|integration_test.*dart|'
-                        r'package:unum_app|finder|Native Pod|Bad state|windows turns', re.I)
+                        r'package:unum_app|finder|Native Capsule|Bad state|windows turns', re.I)
 
 
 def inputs(env):

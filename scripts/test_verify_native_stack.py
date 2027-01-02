@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import mock_llm
 import native_integration
 import native_stack as native
-from pg_migrations import CORE, migrate
+from pg_migrations import CRATES, migrate
 
 
 def get(url, path='/'):
@@ -33,18 +33,25 @@ def get(url, path='/'):
 class MigrationFixture(unittest.TestCase):
     def test_seed_records_exact_executed_checksums(self):
         db = MagicMock()
-        migrate(db, 67)
-        sql = [call.args[0] for call in db.execute.call_args_list]
-        self.assertIn((CORE / 'compat/postgres_34_portable.sql').read_bytes().decode('utf-8'), sql)
+        migrate(db)
+        calls = [call.args for call in db.execute.call_args_list]
+        sql = [args[0] for args in calls]
         self.assertNotIn('CREATE EXTENSION', '\n'.join(sql).upper())
-        ledger = [(call.args[1][0], call.args[1][2]) for call in db.execute.call_args_list
-                  if call.args[0].startswith('INSERT INTO public._sqlx_migrations')]
-        self.assertEqual([version for version, _ in ledger], list(range(1, 68)))
-        for version, checksum in ledger:
-            path, = (CORE / 'migrations/postgres').glob(f'{version:04}_*.sql')
-            if version == 34:
-                path = CORE / 'compat/postgres_34_portable.sql'
-            self.assertEqual(checksum, hashlib.sha384(path.read_bytes()).digest())
+        for schema, crate in [('public', 'core'), ('unum_hub', 'env-hub'), ('unum_vault', 'vault')]:
+            with self.subTest(schema=schema):
+                start = sql.index(f'SET LOCAL search_path TO {schema}')
+                ledger = [(i, args[1]) for i, args in enumerate(calls)
+                          if args[0].startswith(f'INSERT INTO {schema}._sqlx_migrations')]
+                directory = CRATES / crate / 'migrations'
+                paths = sorted(directory.glob('*.sql'))
+                self.assertIn(directory / '0001_baseline.sql', paths)
+                self.assertEqual(len(ledger), len(paths))
+                for (i, row), path in zip(ledger, paths):
+                    version, name = path.stem.split('_', 1)
+                    raw = path.read_bytes()
+                    self.assertGreater(i - 1, start)
+                    self.assertEqual(sql[i - 1], raw.decode())
+                    self.assertEqual(row, (int(version), name.replace('_', ' '), hashlib.sha384(raw).digest()))
 
 
 class NativeStack(unittest.TestCase):

@@ -35,7 +35,7 @@ class Android(unittest.TestCase):
         with self.assertRaises(ValueError):
             android.inputs(dict(self.env, OUT='app'))
         self.assertEqual(android.inputs(self.env), ('18033', self.out))
-        (self.out / 'pod-android.png').touch()
+        (self.out / 'capsule-android.png').touch()
         with self.assertRaises(ValueError):
             android.inputs(self.env)
 
@@ -156,6 +156,39 @@ class Android(unittest.TestCase):
         device.run.assert_called_once_with('install', '-r', '--user', '0', 'test.apk', timeout=120)
         device.shell.assert_not_called()
 
+    def test_timeout_never_relaunches_or_accepts_foreign_focus(self):
+        for focused in [False, True]:
+            device = Mock()
+            device.run.return_value = b'Success\n'
+            device.shell.side_effect = ['', '', 'Status: timeout', '42', '']
+            with patch.object(android, 'focus', return_value=focused), patch.object(android, 'observe') as observe, \
+                    patch.object(android.time, 'monotonic', side_effect=[0, 16]):
+                if focused:
+                    android.exercise(device, 'test.apk', self.out)
+                    observe.assert_called_once()
+                    self.assertEqual(observe.call_args.args[-1], '42')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'focus'):
+                        android.exercise(device, 'test.apk', self.out)
+                    observe.assert_not_called()
+            self.assertEqual(sum(call.args[:2] == ('am', 'start') for call in device.shell.call_args_list), 1)
+
+    def test_cold_focus_wait_is_bound_to_original_pid(self):
+        for resumed in ['42', '99']:
+            device = Mock()
+            device.run.return_value = b'Success\n'
+            device.shell.side_effect = ['', '', 'Status: timeout', '42', resumed, '']
+            with patch.object(android, 'focus', side_effect=[False, True]), patch.object(android, 'observe') as observe, \
+                    patch.object(android.time, 'sleep'):
+                if resumed == '42':
+                    android.exercise(device, 'test.apk', self.out)
+                    observe.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'process changed'):
+                        android.exercise(device, 'test.apk', self.out)
+                    observe.assert_not_called()
+            self.assertEqual(sum(c.args[:2] == ('am', 'start') for c in device.shell.call_args_list), 1)
+
     def test_ownership_lock_and_target(self):
         self.enterContext(patch.dict(os.environ, dict(self.env, ANDROID_SERIAL='phone', ADB_SERVER_SOCKET='tcp:remote')))
         self.enterContext(patch.object(android, 'sdk_adb', return_value=self.root / 'platform-tools/adb'))
@@ -174,6 +207,7 @@ class Android(unittest.TestCase):
         self.assertNotIn('ADB_SERVER_SOCKET', emulator.call_args.args[1])
         self.assertEqual(build.call_args.args[3]['ANDROID_SERIAL'], SERIAL)
         self.assertEqual(observe.call_args.args[-1], '42')
+        self.assertEqual(device.shell.call_args_list[2].kwargs, {'timeout': 45})
         self.assertIn(('am', 'start', '-W', '--user', '0', '-n', 'net.tinyrack.unum/.MainActivity'),
                       [c.args for c in device.shell.call_args_list])
         self.assertEqual(device.shell.call_args.args, ('am', 'force-stop', '--user', '0', android.PACKAGE))
@@ -209,6 +243,16 @@ class Android(unittest.TestCase):
             android.observe(device, self.out, 'abc', '42')
         self.assertEqual({p.stem for p in self.out.glob('*.png')}, set(android.SHOTS))
         self.assertEqual(device.run.call_args_list[0].args, ('emu', 'geo', 'fix', '126.978', '37.5665'))
+
+    def test_location_phase_may_finish_after_screenshot_budget(self):
+        device = Mock()
+        device.shell.return_value = 'mCurrentFocus=Window{42 u0 net.tinyrack.unum/.MainActivity}'
+        marker = b'I/UnumRun (321): abc\nI/flutter (42): android pills: passed\n'
+        done = marker + b'I/flutter (42): ok resource sync: done\nI/flutter (42): All tests passed!\n'
+        device.run.side_effect = [b'OK', marker, b'OK', done]
+        with patch.object(android, 'SHOTS', {}), patch.object(android.time, 'sleep'), \
+                patch.object(android.time, 'monotonic', side_effect=[0, 119, 119, 119, 119, 130, 130, 131]):
+            android.observe(device, self.out, 'abc', '42')
 
     def test_failure_or_missing_boundary_or_evidence(self):
         passed = b'I/flutter (42): All tests passed!\n'

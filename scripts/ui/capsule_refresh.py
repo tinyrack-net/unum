@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from loopback_http import ThreadingHTTPServer  # noqa: E402
 
-HOST = ROOT / 'app/web/pod_host.js'
+HOST = ROOT / 'app/web/capsule_host.js'
 PAGE = {
     'internet': False, 'css': '',
     'html': '<button id="login">Login</button>',
@@ -47,7 +47,7 @@ MOUNT = """([page, capture]) => {
   window.view?.(); document.body.replaceChildren();
   const frame = document.createElement('iframe');
   window.calls = []; window.stops = 0; window.loads = 0; window.asks = 0;
-  window.view = unumMountPod(frame, JSON.stringify(page), async data => {
+  window.view = unumMountCapsule(frame, JSON.stringify(page), async data => {
     const packet = JSON.parse(data);
     calls.push(packet);
     if (packet[2].startsWith('/api/__unum/')) return JSON.stringify(window.reply);
@@ -173,8 +173,8 @@ def bridge(browser):
 
 def native(browser):
     """The desktop and Android shell markup from Dart, with a fake native channel."""
-    dart = (ROOT / 'app/lib/src/pages/pod_browser_native.dart').read_text(encoding='utf-8')
-    template = dart.split('String podShell(', 1)[1].split("return '''", 1)[1].split("'''", 1)[0]
+    dart = (ROOT / 'app/lib/src/pages/capsule_browser_native.dart').read_text(encoding='utf-8')
+    template = dart.split('String capsuleShell(', 1)[1].split("return '''", 1)[1].split("'''", 1)[0]
     host = HOST.read_text(encoding='utf-8').replace('</script>', r'<\/script>')
     encode = lambda v: base64.b64encode(json.dumps(v).encode()).decode()
     html = template.replace('$script', host).replace("'$data'", "'" + encode(PAGE) + "'")

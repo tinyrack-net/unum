@@ -14,8 +14,9 @@ import pathlib
 import re
 import sys
 import zipfile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+from account_fixture import account as fixture_account, status as fixture_status
 from PIL import Image, ImageChops
 from playwright.async_api import async_playwright
 
@@ -68,18 +69,9 @@ def fixtures():
         "tests/total.js": "// 합계 확인\nassert(total({ items: [] }) === 0);",
     }
     return {
-        "/api/status": {
-            "name": "Unum",
-            "version": "test",
-            "configured": True,
-            "auth": {"mode": "password"},
-            "llm_defaults": {
-                "base_url": "",
-                "model": "",
-                "has_key": False,
-                "presets": [],
-            },
-        },
+        "/api/status": fixture_status(),
+        "/api/me": fixture_account(),
+        "/api/projects": {"items": []},
         "/api/conversations/page": {"items": []},
         "/api/schedules/unread": 0,
         "/api/settings/features": {},
@@ -142,6 +134,12 @@ async def run(browser, mobile):
 
     async def mock(route):
         key = urlsplit(route.request.url).path
+        if key == "/api/capsules/-/library":
+            params = parse_qs(urlsplit(route.request.url).query)
+            if 'tools' not in params:
+                rows = [c for c in data[key] if 'id' not in params or c['id'] in params['id']]
+                await route.fulfill(json={"items": rows})
+                return
         if key == "/api/skills/writing/export":
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w") as archive:
@@ -167,7 +165,7 @@ async def run(browser, mobile):
     root = page.locator("flt-semantics-host")
 
     async def goto(path):
-        await page.goto(BASE + "/settings/" + path)
+        await page.goto(BASE + ("/" if path.startswith("capsules") else "/settings/") + path)
         await page.wait_for_selector(
             "flt-semantics-placeholder", state="attached", timeout=12000
         )
@@ -268,7 +266,7 @@ async def run(browser, mobile):
                 assert z.read("document-writing/references/style.md").decode() == files["references/style.md"]
         await goto("capsules")
         await shot("06-capsules")
-        await goto("capsules/expenses")
+        await goto("capsules/expenses/manage")
         await shot("07-capsule")
         source = root.get_by_role("button", name=re.compile("^소스 파일"))
         await source.first.click(timeout=3500)

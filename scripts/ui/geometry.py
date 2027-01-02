@@ -68,7 +68,7 @@ async def main():
         for name, path, w, h in [
             ("chat-mobile", "/", 390, 844),
             ("settings-mobile", "/settings", 390, 844),
-            ("devices-mobile", "/settings/devices", 390, 844),
+            ("devices-mobile", "/settings/account", 390, 844),
             ("chat-desktop", "/", 1280, 800),
             ("settings-desktop", "/settings/model", 1280, 800),
         ]:

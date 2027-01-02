@@ -3,7 +3,7 @@
 # dependencies = ["playwright"]
 # ///
 """Smoke-test the in-app demo from a signed-in developer session with mocked HTTP."""
-from account_fixture import account as fixture_account
+from account_fixture import account as fixture_account, status as fixture_status
 import asyncio
 import re
 from pathlib import Path
@@ -32,8 +32,7 @@ async def check(browser, base, out, width, height, scheme):
         await page.add_init_script("addEventListener('flutter-first-frame', () => window.flutterReady = true)")
         active = False
         responses = {
-            '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
-                                llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+            '/api/me': fixture_account(), '/api/status': fixture_status(), '/api/projects': {'items': []},
             '/api/schedules/unread': 0,
             '/api/settings/features': {},
             '/api/settings/providers': {'providers': [], 'presets': []},

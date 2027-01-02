@@ -18,8 +18,8 @@ unset POSTGRES_PASSWORD
 # Each test needs an empty database. A filter that matches nothing is a failure.
 n=0
 for name in \
-    chat::entries::tests::postgres_entries_upgrade \
-    store::providers::tests::accounts_migrate_together_or_not_at_all_postgres \
+    chat::entries::tests::postgres_entries_restart \
+    store::providers::tests::accounts_validate_without_rewriting_postgres \
     registry::tests::scoped_postgres \
     domain::store::drafts_postgres \
     domain::store::accounts::scoped_postgres; do

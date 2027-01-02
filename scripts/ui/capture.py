@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
@@ -69,8 +70,36 @@ def fingerprint(*, source_only=False):
     return h.hexdigest()
 
 
-def web_digest(folder):
-    required = ("index.html", "flutter_bootstrap.js", "main.dart.js", "pod_host.js",
+class HostScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hosts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.hosts.extend(value for key, value in attrs
+                              if key == "src" and value and value.endswith("_host.js"))
+
+
+def declared_host(index):
+    if not index.is_file():
+        return None
+    scripts = HostScripts()
+    scripts.feed(index.read_text(encoding="utf-8"))
+    scripts.close()
+    if len(scripts.hosts) == 1 and scripts.hosts[0] in ("pod_host.js", "capsule_host.js"):
+        return scripts.hosts[0]
+    return None
+
+
+def web_digest(folder, *, source=None):
+    # The same driver checks both exports. Never accept a stale sibling asset
+    # in place of the host declared by that revision's own web entry point.
+    source = APP / "web" if source is None else source
+    host = declared_host(source / "index.html")
+    if not host or declared_host(folder / "index.html") != host:
+        return None
+    required = ("index.html", "flutter_bootstrap.js", "main.dart.js", host,
                 "assets/FontManifest.json")
     if not all((folder / name).is_file() and (folder / name).stat().st_size for name in required):
         return None

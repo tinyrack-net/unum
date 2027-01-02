@@ -38,11 +38,7 @@ jobs:
           python-version: '3.13'
       - name: Validate the Mac runner before packaging, including deferred releases
         if: inputs.platform == 'darwin-arm64'
-        run: |
-          python -m unittest discover -s scripts -p "test_verify*.py"
-          python scripts/test_capture_contract.py
-          python -m unittest discover -s scripts -p "test_ui_check.py"
-          python scripts/verify.py test --plan rust:unum-proto flutter:loading
+        run: python scripts/verify.py test scripts
       - name: Reuse tested envd from this run
         shell: bash
         run: python scripts/release/envd.py extract ${{ inputs.platform }} "$VERSION"

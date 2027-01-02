@@ -35,7 +35,7 @@ def command(name, env):
         root = Path(env['XDG_RUNTIME_DIR'])
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                XDG_CACHE_HOME=str(root / 'cache'), UNUM_TEST_BASE=env['BASE'], UNUM_TEST_ROOT=str(root / 'root'), GDK_BACKEND='x11',
-               UNUM_TEST_POD_XVFB=env.get('CAPTURE_POD') or '0')
+               UNUM_TEST_CAPSULE_XVFB=env.get('CAPTURE_CAPSULE') or '0')
     return ['xvfb-run', '-a', 'dbus-run-session', '--', f'app/build/linux/{arch}/debug/bundle/unum']
 
 

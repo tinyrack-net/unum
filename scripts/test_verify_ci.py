@@ -9,6 +9,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import verify
+
 if __package__:
     from .ui import visual_gate as gate
 else:
@@ -29,6 +31,7 @@ class VisualCI(unittest.TestCase):
         self.served = []
         self.enterContext(patch.object(sys, 'path', sys.path.copy()))
         self.driver = gate.load_driver()
+        self.enterContext(patch.object(self.driver, 'flutter', return_value='flutter'))
         self.enterContext(patch.object(gate, 'load_driver', return_value=self.driver))
         self.enterContext(patch.object(gate, 'export', side_effect=self.export))
         self.enterContext(patch.object(gate.sp, 'run', side_effect=self.run_command))
@@ -44,18 +47,22 @@ class VisualCI(unittest.TestCase):
 
     def export(self, revision, tree, flutter):
         self.exports[revision] = tree / 'app'
-        (tree / 'app').mkdir(parents=True)
+        (tree / 'app/web').mkdir(parents=True)
+        host = 'pod_host.js' if revision == 'base' else 'capsule_host.js'
+        (tree / 'app/web/index.html').write_text(f'<script src="{host}"></script>')
         (tree / 'app/pubspec.lock').write_text(revision)
 
     def run_command(self, cmd, *, cwd, check):
         self.assertTrue(check)
         self.commands.append((cwd, cmd))
         if cmd[:3] == ['flutter', 'build', 'web']:
-            for name in ('index.html', 'main.dart.js', 'flutter_bootstrap.js', 'pod_host.js',
+            host = 'pod_host.js' if cwd == self.exports['base'] else 'capsule_host.js'
+            for name in ('main.dart.js', 'flutter_bootstrap.js', host,
                          'assets/FontManifest.json'):
                 file = cwd / 'build/capture' / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(cwd.parent.name)
+            (cwd / 'build/capture/index.html').write_bytes((cwd / 'web/index.html').read_bytes())
 
     def server(self, address, handler):
         self.assertEqual(address, ('127.0.0.1', 0))
@@ -91,6 +98,35 @@ class VisualCI(unittest.TestCase):
                          str(self.served[1]), str(self.root / 'out/surfaces/headers')])])
         self.assertEqual(self.results.call_count, 2)
         self.assertIn(build, WORKFLOW)
+
+    def test_missing_declared_host_cannot_use_other_version(self):
+        def wrong_host(cmd, **kwargs):
+            self.run_command(cmd, **kwargs)
+            if cmd[:3] == ['flutter', 'build', 'web']:
+                web = kwargs['cwd'] / 'build/capture'
+                (web / 'pod_host.js').rename(web / 'capsule_host.js')
+        gate.sp.run.side_effect = wrong_host
+        with self.assertRaisesRegex(SystemExit, 'Incomplete profile build'):
+            gate.main()
+        self.assertFalse(self.served)
+
+    def test_merge_rejects_stale_or_ambiguous_entry_point(self):
+        web = self.root / 'web'
+        web.mkdir()
+        build = self.root / 'build'
+        (build / 'assets').mkdir(parents=True)
+        for name in ('main.dart.js', 'flutter_bootstrap.js', 'assets/FontManifest.json',
+                     'pod_host.js', 'capsule_host.js'):
+            (build / name).write_text('built')
+        current = '<script src="capsule_host.js"></script>'
+        stale = '<script src="pod_host.js"></script>'
+        (web / 'index.html').write_text(current)
+        for bad in ('', stale, f'<!-- {current} -->', current + stale, current + current):
+            (build / 'index.html').write_text(bad)
+            self.assertIsNone(self.driver.web_digest(build, source=web))
+        (build / 'index.html').write_text(current)
+        (build / 'capsule_host.js').write_bytes(b'')
+        self.assertIsNone(self.driver.web_digest(build, source=web))
 
     def test_wrong_merge_parents_or_sdk_stop_before_export(self):
         for values in (['head'], ['merge', 'head base'],
@@ -141,6 +177,78 @@ class VisualCI(unittest.TestCase):
 
 
 WORKFLOW = (gate.ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+
+
+class SharedTargets(unittest.TestCase):
+    def test_runner_jobs_use_local_discovery_and_smoke_plan(self):
+        desktop = (gate.ROOT / '.github/workflows/desktop.yml').read_text(encoding='utf-8')
+        for workflow in (WORKFLOW, desktop):
+            self.assertEqual(workflow.count('run: python scripts/verify.py test scripts\n'), 1)
+            self.assertNotIn('unittest discover', workflow)
+        with patch.object(verify, 'has_bash', return_value=True):
+            steps = [cmd for _, cmd in verify.commands(['scripts'], False, local=True)]
+        self.assertEqual(steps[:2], [
+            ['env', 'UNUM_LOCAL_DISCOVERY=1', 'python3', '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py'],
+            ['python3', 'scripts/verify.py', 'test', '--plan', 'rust:unum-proto', 'flutter:loading'],
+        ])
+        self.assertIn(['bash', '-n', 'scripts/vault-check.sh'], steps)
+
+    def test_flutter_job_checks_contracts_and_resolves_only_once(self):
+        self.assertIn('run: xvfb-run -a python3 scripts/verify.py test dart l10n flutter:all', WORKFLOW)
+        plan = list(verify.commands(['dart', 'l10n', 'flutter:all'], False))
+        self.assertEqual(plan, [
+            ('app', ['flutter', 'pub', 'get', '--enforce-lockfile']),
+            ('app', ['flutter', 'gen-l10n']),
+            ('app', ['dart', 'format', '--output=none', '--set-exit-if-changed', 'lib', 'test', 'integration_test']),
+            ('.', ['python3', 'scripts/check_queries.py']),
+            ('app', ['flutter', 'analyze', '--no-pub']),
+            ('.', ['scripts/ui-check', '--strict']),
+            ('app', ['flutter', 'test', '--no-pub']),
+        ])
+
+    def test_rust_format_once_without_losing_feature_isolation(self):
+        self.assertIn('run: python3 scripts/verify.py check rust:all', WORKFLOW)
+        self.assertEqual(list(verify.commands(['rust:all'], True)), [
+            ('.', ['cargo', 'fmt', '--all', '--check']),
+            ('.', ['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings']),
+        ])
+        plan = list(verify.commands(['rust:envd', 'rust:all', 'rust:envd'], False))
+        self.assertCountEqual(plan, [
+            ('.', ['cargo', 'fmt', '--all', '--check']),
+            ('.', ['cargo', 'test', '--locked', '--workspace']),
+            ('.', ['cargo', 'test', '-p', 'envd']),
+        ])
+
+    def test_full_widgets_skip_import_graph_but_preserve_other_reasons(self):
+        with patch.object(verify, 'import_graph', side_effect=AssertionError):
+            scope = verify.coverage(['app/lib/src/loading.dart', 'app/test/deleted_test.dart', 'scripts/test'])
+        self.assertTrue({'flutter:all', 'surfaces', 'dart', 'scripts'} <= scope.keys())
+
+    def test_change_discovery_unions_nul_paths_in_two_git_calls(self):
+        def git(cmd, **kwargs):
+            if cmd[1] == 'ls-files':
+                return b'untracked file\0shared\0'
+            self.assertEqual(cmd[1:], ['diff', '--no-renames', '--name-only', '-z', '--merge-base', 'refs/heads/main', '--'])
+            return b'shared\0deleted\0'
+        with patch.object(verify.sp, 'check_output', side_effect=git) as call:
+            self.assertEqual(verify.changed(None), ['deleted', 'shared', 'untracked file'])
+            self.assertEqual(call.call_count, 2)
+
+    def test_only_missing_default_branch_can_fall_back(self):
+        def git(cmd, **kwargs):
+            if cmd[1] == 'ls-files':
+                return b''
+            if cmd[-2] == 'HEAD':
+                return b'local\0'
+            raise subprocess.CalledProcessError(128, cmd, stderr=b'bad revision')
+        with patch.object(verify.sp, 'check_output', side_effect=git), patch.object(verify.sp, 'run') as probe:
+            probe.return_value.returncode = 1
+            self.assertEqual(verify.changed(None), ['local'])
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify.changed('unknown')
+            probe.return_value.returncode = 0
+            with self.assertRaisesRegex(SystemExit, 'bad revision'):
+                verify.changed(None)
 
 
 class Workflow(unittest.TestCase):

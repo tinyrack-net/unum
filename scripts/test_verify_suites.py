@@ -88,10 +88,10 @@ class IntegrationSuites(unittest.TestCase):
             self.assertEqual(self.env['UNUM_TEST_BASE'], self.env['BASE'])
             self.assertEqual(self.env['UNUM_TEST_ROOT'], str(Path(self.env['OUT']) / 'root'))
             self.assertEqual(self.env['GDK_BACKEND'], 'x11')
-            self.assertEqual(self.env['UNUM_TEST_POD_XVFB'], '0')
-            self.env['CAPTURE_POD'] = '1'
+            self.assertEqual(self.env['UNUM_TEST_CAPSULE_XVFB'], '0')
+            self.env['CAPTURE_CAPSULE'] = '1'
             suites.command('desktop-linux', self.env)
-            self.assertEqual(self.env['UNUM_TEST_POD_XVFB'], '1')
+            self.assertEqual(self.env['UNUM_TEST_CAPSULE_XVFB'], '1')
 
 
 if __name__ == '__main__':

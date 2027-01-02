@@ -3,7 +3,7 @@
 # dependencies = ["playwright"]
 # ///
 """Playwright Goal regression against a local profile web build, with fixture-only transport."""
-from account_fixture import account as fixture_account
+from account_fixture import account as fixture_account, status as fixture_status
 import argparse
 import asyncio
 import functools
@@ -24,8 +24,7 @@ ITEMS = [dict(type='user', text='Review the release checklist.'),
 PENDING = [dict(id=str(i), text=text, steer=False) for i, text in enumerate(
     ['Compare revisions', 'Summarize findings', 'Prepare report'])]
 API = {
-    '/api/me': fixture_account(), '/api/status': dict(name='Unum', version='test', configured=True, auth=dict(mode='password'),
-                        llm_defaults=dict(base_url='', model='', has_key=False, presets=[])),
+    '/api/me': fixture_account(), '/api/status': fixture_status(), '/api/projects': {'items': []},
     '/api/agents': dict(revision=0, default_id='unum', agents=[dict(
         id='unum', name='Unum', description='General-purpose assistant', instructions='', model=None,
         allow_subagent=True, permissions={}, agent_edit=False, enabled=True)]),

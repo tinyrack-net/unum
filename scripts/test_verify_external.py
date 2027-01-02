@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import external_check as ext
-from pg_migrations import CORE, migrate
+from pg_migrations import migrate, migrations
 
 
 CLUSTER = os.environ.get('UNUM_TEST_CLUSTER_URL')
@@ -47,7 +47,7 @@ def fresh_database(template='template0'):
     return psycopg.connect(CLUSTER, dbname=name, user='unum', autocommit=True)
 
 
-class ExternalTests(unittest.TestCase):
+class ExternalFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='external tests '))).resolve()
         self.empty = self.root / 'empty.env'
@@ -86,7 +86,10 @@ class ExternalTests(unittest.TestCase):
         self.owner = b't'
         self.imports = []
         self.schemas = b'public,unum_hub,unum_vault'
-        self.ledgers = {name: name.encode() for name in ('public', 'unum_hub', 'unum_vault')}
+        self.ledgers = {}
+        for schema in ext.SCHEMAS:
+            history = ','.join(f'{v}:{checksum.hex()}' for v, _, _, checksum in migrations(schema))
+            self.ledgers[schema] = f'{history}|1:0'.encode()
         self.http_body = '1'
         self.enterContext(patch.object(ext, 'sealed_connect_fixture', return_value='ba' * 93))
         self.wal = self.enterContext(patch.object(ext, 'check_upload_crash'))
@@ -94,11 +97,9 @@ class ExternalTests(unittest.TestCase):
     def container(self, service):
         return ('c' if service == 'postgres' else 'e' if self.restored else 'd') * 64
 
-    def connect_db(self, version=None):
+    def connect_db(self):
         db = self.enterContext(fresh_database())
-        if version is None:
-            version = max(int(path.stem.split('_', 1)[0]) for path in (CORE / 'migrations/postgres').glob('*.sql'))
-        migrate(db, version)
+        migrate(db)
         db.execute("""INSERT INTO sessions(id,owner_id,name,token_hash,created_at,last_seen)
                       SELECT 'parent',id,'member','invalid',1,1 FROM accounts WHERE is_primary=1""")
         return db
@@ -184,11 +185,6 @@ class ExternalTests(unittest.TestCase):
                 self.assertEqual(db == 'postgres', sql.startswith('ALTER DATABASE'))
                 if sql.startswith('UPDATE connect_identity') and not hasattr(self, 'db'):
                     self.db = self.connect_db()
-                    migration = ext.ROOT / 'crates/vault/migrations/postgres/0007_connect_keys.sql'
-                    self.db.execute('CREATE SCHEMA unum_vault')
-                    self.db.execute('SET search_path TO unum_vault')
-                    self.db.execute(migration.read_text(encoding='utf-8'))
-                    self.db.execute('RESET search_path')
                 if sql.startswith('INSERT INTO sessions') or 'connect_' in sql or 'push_targets' in sql or 'push_subscriptions' in sql:
                     self.assertEqual(db, 'core')
                     if 'vault_connect_keys' in sql:
@@ -309,91 +305,8 @@ class ExternalTests(unittest.TestCase):
             process.wait.assert_called()
         self.assertEqual(self.commands[-1][0], ('down', '-t', '1', '-v'))
 
-    def test_connect_detects_damaged_delivery_or_missing_cleanup(self):
-        db = self.seeded_db()
 
-        def query(sql):
-            return '|'.join(map(str, db.execute(sql).fetchone()))
-
-        db.execute('DELETE FROM sessions WHERE id=%s', (ext.DROP_DEVICE,))
-        ext.connect_state(query, True)
-        for sql, error in [
-            ('DELETE FROM connect_identity', 'identity'),
-            ("UPDATE connect_identity SET sealed=decode(repeat('00',64),'hex')", 'identity'),
-            ("UPDATE connect_deliveries SET sealed=decode(repeat('00',61),'hex')", 'mapping'),
-            ('UPDATE connect_devices SET push=0', 'mapping'),
-            ('UPDATE connect_devices SET remote=0', 'mapping'),
-            ("UPDATE accounts SET status='disabled'", 'mapping'),
-            ('DELETE FROM connect_delivery_targets WHERE device_id NOT IN (SELECT device_id FROM connect_deliveries)', 'cleanup'),
-            ('DELETE FROM connect_remote_targets WHERE device_id NOT IN (SELECT device_id FROM connect_remotes)', 'cleanup'),
-        ]:
-            with self.subTest(sql=sql):
-                with db.transaction(force_rollback=True):
-                    db.execute(sql)
-                    with self.assertRaisesRegex(RuntimeError, error):
-                        ext.connect_state(query, True)
-        ext.connect_state(query, True)
-
-    def test_connect_restore_cannot_reset_existing_identity(self):
-        db = self.connect_db()
-        db.execute(next(ext.connect_seed()))
-        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
-            db.execute("UPDATE connect_identity SET state='fresh', sealed=''::bytea")
-        self.assertEqual(db.execute('SELECT state, length(sealed) FROM connect_identity').fetchall(),
-                         [('ready', 64)])
-
-    def test_registration_survives_revocation_and_rejects_replacement(self):
-        db = self.seeded_db()
-        db.execute('DELETE FROM sessions WHERE id IN (%s,%s)', (ext.KEEP_DEVICE, ext.DROP_DEVICE))
-        for change in ['DELETE FROM connect_registration',
-                       "UPDATE connect_registration SET sealed=decode(repeat('00',60),'hex')",
-                       "UPDATE connect_registration SET generation='',sealed=''::bytea,origin_revision=2",
-                       "UPDATE connect_registration SET generation='',sealed=''::bytea"]:
-            with self.subTest(change=change), self.assertRaisesRegex(psycopg.errors.RaiseException, 'Connect registration is immutable'):
-                db.execute(change)
-        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
-            db.execute("UPDATE connect_identity SET state='fresh',sealed=''::bytea,origin_revision=2")
-        ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), False)
-
-    def test_wrong_registration_after_restore_is_rejected(self):
-        db = self.connect_db()
-        for sql in ext.connect_seed():
-            db.execute(sql.replace('ef' * 60, '00' * 60))
-        with self.assertRaisesRegex(RuntimeError, 'Connect registration'):
-            ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
-
-    def test_connect_upgrade_requires_explicit_notification_consent(self):
-        migration = CORE / 'migrations/postgres/0064_connect_capabilities.sql'
-        for enabled, push_only in [(0, 0), (1, 0), (1, 1)]:
-            with self.subTest(enabled=enabled, push_only=push_only):
-                db = self.connect_db(63)
-                db.execute("""INSERT INTO connect_invites(id,owner_id,approver_id,secret_hash,expires_at,push,remote)
-                              SELECT flag::text,owner_id,id,'invalid',4102444800,flag,1
-                              FROM sessions CROSS JOIN (VALUES (0),(1)) AS flags(flag)""")
-                db.execute("UPDATE connect_settings SET enabled=%s,push_only=%s,policy=1,revision=3,origin='https://relay.invalid'",
-                           (enabled, push_only))
-                db.execute(migration.read_text(encoding='utf-8'))
-                self.assertEqual(db.execute('SELECT remote_access_enabled,mobile_notifications_enabled,revision FROM connect_settings').fetchone(),
-                                 (enabled - push_only, push_only, 3))
-                self.assertEqual(db.execute('SELECT push FROM connect_invites ORDER BY push').fetchall(),
-                                 [(0,)] if enabled and not push_only else [(0,), (1,)])
-                with self.assertRaises(psycopg.errors.CheckViolation):
-                    db.execute('UPDATE connect_settings SET enabled=1-enabled')
-
-    def test_connect_settings_are_disabled_on_upgrade_and_verified_on_restore(self):
-        db = self.connect_db()
-        self.assertEqual(db.execute('SELECT enabled,origin,policy,revision,custom_origin,restore_keys,origin_revision FROM connect_settings').fetchall(),
-                         [(0, None, 0, 0, 0, 0, 0)])
-        for sql in ext.connect_seed():
-            db.execute(sql)
-        for change in ['enabled=1,remote_access_enabled=1', 'enabled=1,mobile_notifications_enabled=1',
-                       'custom_origin=0', 'restore_keys=0', 'origin_revision=2', 'revision=1', 'policy=2', "origin='https://other.invalid'"]:
-            with self.subTest(change=change):
-                with db.transaction(force_rollback=True):
-                    db.execute('UPDATE connect_settings SET ' + change)
-                    with self.assertRaisesRegex(RuntimeError, 'Connect consent'):
-                        ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
-
+class ExternalTests(ExternalFixture):
     def test_new_account_requires_only_its_own_main(self):
         main = dict(id='mine', is_main=True, title='Unum', project=None)
         for rows in ([], [main, dict(main, is_main=False)], [main, main],
@@ -403,45 +316,6 @@ class ExternalTests(unittest.TestCase):
                 ext.require_main(rows, 'owner', 'owner|mine')
         with self.assertRaisesRegex(RuntimeError, 'main conversation'):
             ext.require_main([main], 'owner', 'other|mine')
-
-    def test_direct_alerts_clear_on_logout_without_relay(self):
-        db = self.seeded_db()
-        self.assertEqual(db.execute("SELECT count(*) FROM connect_devices WHERE session_id='parent'").fetchone(), (0,))
-        self.assertEqual(db.execute("SELECT count(*) FROM push_subscriptions WHERE session_id='parent'").fetchone(), (1,))
-        db.execute("DELETE FROM sessions WHERE id='parent'")
-        self.assertEqual(db.execute('SELECT count(*) FROM push_subscriptions').fetchone(), (0,))
-        self.assertEqual(db.execute('SELECT count(*) FROM push_targets WHERE claimed=0').fetchone(), (1,))
-
-    def test_complete_roundtrip(self):
-        ext.check(self.env)
-        self.cleaned()
-        core = ('up', '-d', '--timeout', '1', '--no-deps', '--no-build', '--pull', 'never',
-                '--force-recreate', 'core')
-        self.assertEqual([args for args, _ in self.commands if args[0] == 'up'], [
-            ('up', '-d', '--wait', '--no-deps', '--no-build', 'postgres'), core, core])
-        self.wal.assert_called_once()
-        self.assertEqual(self.wal.call_args.args[2:], ('e' * 64, 'c' * 64, 5001))
-        self.assertEqual(self.owners, 10)
-        self.http.Client.assert_called_once_with(timeout=20, trust_env=False)
-        self.client.put.assert_called_once_with('http://127.0.0.1:5001/test', timeout=20)
-        self.assertEqual(self.client.get.call_count, 2)
-        self.assertEqual(self.popen.call_args.args[0],
-                         [sys.executable, 'scripts/mock_llm.py', '--port', '0', '--host', '0.0.0.0'])
-        self.assertEqual(self.env['AWS_ENDPOINT'], 'http://host.docker.internal:5001')
-        self.assertEqual(self.imports, [b'core'])
-        self.assertEqual(self.source['DATABASE_URL'], 'private')
-        events = [(args, data) for args, data in self.commands if args[0] == sys.executable
-                  or args[:2] in (('docker', 'kill'), ('docker', 'wait')) or 'pg_dump' in args or data is not None]
-        before, kill, wait, *copies, after = events
-        self.assertEqual(kill[0], ('docker', 'kill', '-s', 'SIGKILL', 'd' * 64))
-        self.assertEqual(wait[0], ('docker', 'wait', 'd' * 64))
-        self.assertEqual([a[-1] for a, _ in copies],
-                         ['core', 'postgres'])
-        for (args, data), phase in [(before, 'before'), (after, 'after')]:
-            self.assertEqual(args[-2], phase)
-            self.assertEqual(data, self.admin.encode())
-        self.assertEqual(before[0][-1], after[0][-1])
-        self.assertNotIn(self.admin, self.err.getvalue() + self.out.getvalue())
 
     def test_reservation_required(self):
         for key in ('NET', 'STACK', 'UNUM_IMAGE_TAG', 'UNUM_COMPOSE_EMPTY'):
@@ -471,13 +345,6 @@ class ExternalTests(unittest.TestCase):
         stack.teardown()
         self.assertEqual(self.commands, [(('ps', '-q', 'core'), None)])
 
-    def test_no_restore_after_wrong_exit(self):
-        self.exit_code = b'0'
-        with self.assertRaisesRegex(RuntimeError, 'SIGKILL'):
-            ext.check(self.env)
-        self.assertFalse(any('pg_dump' in args for args, _ in self.commands))
-        self.cleaned()
-
     def test_single_dump_restore(self):
         self.env['VAULT_KEY_PATH'] = str(self.empty)
         ext.Stack(self.root, self.env).restore('d' * 64)
@@ -487,45 +354,6 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(len(queries), 6)
         for schema in self.ledgers:
             self.assertEqual(sum(f'FROM {schema}._sqlx_migrations' in sql for sql in queries), 2)
-
-    def test_failed_dump_never_restarts(self):
-        def fail_dump(argv, **kwargs):
-            if 'pg_dump' in argv and argv[-1] == 'core':
-                raise subprocess.CalledProcessError(1, 'pg_dump')
-            return self.command(argv, **kwargs)
-
-        self.run_cmd.side_effect = fail_dump
-        with self.assertRaises(subprocess.CalledProcessError):
-            ext.check(self.env)
-        self.assertFalse(self.restored)
-        self.assertFalse(any(args[-1].startswith('ALTER DATABASE') for args, _ in self.commands))
-        self.assertFalse(any('psql' in args and data is not None for args, data in self.commands))
-        self.cleaned()
-
-    def test_failed_import_never_restarts(self):
-        def fail_import(argv, **kwargs):
-            if 'psql' in argv and kwargs['input'] == b'\xff\r\ncore':
-                raise subprocess.CalledProcessError(1, 'psql')
-            return self.command(argv, **kwargs)
-
-        self.run_cmd.side_effect = fail_import
-        with self.assertRaises(subprocess.CalledProcessError):
-            ext.check(self.env)
-        self.assertEqual(self.imports, [])
-        self.assertEqual([args[-1] for args, _ in self.commands if args[0] == 'up'], ['postgres', 'core'])
-        self.cleaned()
-
-    def test_wrong_durable_state(self):
-        self.state = b'1|0|RecoveryKeep'
-        with self.assertRaisesRegex(RuntimeError, 'stopped-server'):
-            ext.check(self.env)
-        self.cleaned()
-
-    def test_duplicate_in_same_batch(self):
-        self.reports.append(self.reports[0])
-        with self.assertRaisesRegex(RuntimeError, 'recovery reports'):
-            ext.check(self.env)
-        self.cleaned()
 
     def test_pool_budget(self):
         self.connections = b'9|2|6|1'
@@ -596,10 +424,18 @@ class ExternalTests(unittest.TestCase):
             ext.check(self.env)
         self.cleaned()
 
+    def test_foreign_history_before_dump(self):
+        self.env['VAULT_KEY_PATH'] = str(self.empty)
+        self.ledgers['public'] = self.ledgers['public'].replace(b'|', b',999:unrecognized|')
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected public migration history'):
+            ext.Stack(self.root, self.env).restore('d' * 64)
+        self.assertFalse(any('pg_dump' in args for args, _ in self.commands))
+        self.assertFalse(self.restored)
+
     def test_changed_ledger_before_restart(self):
         def corrupt(argv, **kwargs):
             if self.imports:
-                self.ledgers['unum_vault'] = b'changed'
+                self.ledgers['unum_vault'] = self.ledgers['unum_vault'].replace(b'|1:0', b'|2:0')
             return self.command(argv, **kwargs)
 
         self.run_cmd.side_effect = corrupt
@@ -680,6 +516,175 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(self.client.get.call_count, 3)
         with patch.object(ext.time, 'monotonic', side_effect=[0, 21]), self.assertRaises(RuntimeError):
             ext.ready(self.client, 'http://127.0.0.1:8123')
+
+
+class PostgresTests(ExternalFixture):
+    def test_connect_detects_damaged_delivery_or_missing_cleanup(self):
+        db = self.seeded_db()
+
+        def query(sql):
+            return '|'.join(map(str, db.execute(sql).fetchone()))
+
+        db.execute('DELETE FROM sessions WHERE id=%s', (ext.DROP_DEVICE,))
+        ext.connect_state(query, True)
+        for sql, error in [
+            ('DELETE FROM connect_identity', 'identity'),
+            ("UPDATE connect_identity SET sealed=decode(repeat('00',64),'hex')", 'identity'),
+            ("UPDATE connect_deliveries SET sealed=decode(repeat('00',61),'hex')", 'mapping'),
+            ('UPDATE connect_devices SET push=0', 'mapping'),
+            ('UPDATE connect_devices SET remote=0', 'mapping'),
+            ("UPDATE accounts SET status='disabled'", 'mapping'),
+            ('DELETE FROM connect_delivery_targets WHERE device_id NOT IN (SELECT device_id FROM connect_deliveries)', 'cleanup'),
+            ('DELETE FROM connect_remote_targets WHERE device_id NOT IN (SELECT device_id FROM connect_remotes)', 'cleanup'),
+        ]:
+            with self.subTest(sql=sql):
+                with db.transaction(force_rollback=True):
+                    db.execute(sql)
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        ext.connect_state(query, True)
+        ext.connect_state(query, True)
+
+    def test_connect_restore_cannot_reset_existing_identity(self):
+        db = self.connect_db()
+        db.execute(next(ext.connect_seed()))
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
+            db.execute("UPDATE connect_identity SET state='fresh', sealed=''::bytea")
+        self.assertEqual(db.execute('SELECT state, length(sealed) FROM connect_identity').fetchall(),
+                         [('ready', 64)])
+
+    def test_registration_survives_revocation_and_rejects_replacement(self):
+        db = self.seeded_db()
+        db.execute('DELETE FROM sessions WHERE id IN (%s,%s)', (ext.KEEP_DEVICE, ext.DROP_DEVICE))
+        for change in ['DELETE FROM connect_registration',
+                       "UPDATE connect_registration SET sealed=decode(repeat('00',60),'hex')",
+                       "UPDATE connect_registration SET generation='',sealed=''::bytea,origin_revision=2",
+                       "UPDATE connect_registration SET generation='',sealed=''::bytea"]:
+            with self.subTest(change=change), self.assertRaisesRegex(psycopg.errors.RaiseException, 'Connect registration is immutable'):
+                db.execute(change)
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, 'cannot reset Connect identity'):
+            db.execute("UPDATE connect_identity SET state='fresh',sealed=''::bytea,origin_revision=2")
+        ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), False)
+
+    def test_wrong_registration_after_restore_is_rejected(self):
+        db = self.connect_db()
+        for sql in ext.connect_seed():
+            db.execute(sql.replace('ef' * 60, '00' * 60))
+        with self.assertRaisesRegex(RuntimeError, 'Connect registration'):
+            ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
+
+    def test_connect_requires_explicit_capability_consent(self):
+        db = self.connect_db()
+        self.assertEqual(db.execute('SELECT remote_access_enabled,mobile_notifications_enabled FROM connect_settings').fetchall(),
+                         [(0, 0)])
+        for remote, notifications in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+            with self.subTest(remote=remote, notifications=notifications):
+                enabled = remote or notifications
+                db.execute("""UPDATE connect_settings SET enabled=%s,remote_access_enabled=%s,
+                              mobile_notifications_enabled=%s,policy=1,revision=revision+1,origin='https://relay.invalid'""",
+                           (enabled, remote, notifications))
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    db.execute('UPDATE connect_settings SET enabled=1-enabled')
+                self.assertEqual(db.execute('SELECT enabled,remote_access_enabled,mobile_notifications_enabled FROM connect_settings').fetchall(),
+                                 [(enabled, remote, notifications)])
+
+    def test_connect_settings_are_disabled_by_default_and_verified_on_restore(self):
+        db = self.connect_db()
+        self.assertEqual(db.execute('SELECT enabled,origin,policy,revision,custom_origin,restore_keys,origin_revision FROM connect_settings').fetchall(),
+                         [(0, None, 0, 0, 0, 0, 0)])
+        for sql in ext.connect_seed():
+            db.execute(sql)
+        for change in ['enabled=1,remote_access_enabled=1', 'enabled=1,mobile_notifications_enabled=1',
+                       'custom_origin=0', 'restore_keys=0', 'origin_revision=2', 'revision=1', 'policy=2', "origin='https://other.invalid'"]:
+            with self.subTest(change=change):
+                with db.transaction(force_rollback=True):
+                    db.execute('UPDATE connect_settings SET ' + change)
+                    with self.assertRaisesRegex(RuntimeError, 'Connect consent'):
+                        ext.connect_state(lambda sql: '|'.join(map(str, db.execute(sql).fetchone())), True, True)
+
+    def test_direct_alerts_clear_on_logout_without_relay(self):
+        db = self.seeded_db()
+        self.assertEqual(db.execute("SELECT count(*) FROM connect_devices WHERE session_id='parent'").fetchone(), (0,))
+        self.assertEqual(db.execute("SELECT count(*) FROM push_subscriptions WHERE session_id='parent'").fetchone(), (1,))
+        db.execute("DELETE FROM sessions WHERE id='parent'")
+        self.assertEqual(db.execute('SELECT count(*) FROM push_subscriptions').fetchone(), (0,))
+        self.assertEqual(db.execute('SELECT count(*) FROM push_targets WHERE claimed=0').fetchone(), (1,))
+
+    def test_complete_roundtrip(self):
+        ext.check(self.env)
+        self.cleaned()
+        core = ('up', '-d', '--timeout', '1', '--no-deps', '--no-build', '--pull', 'never',
+                '--force-recreate', 'core')
+        self.assertEqual([args for args, _ in self.commands if args[0] == 'up'], [
+            ('up', '-d', '--wait', '--no-deps', '--no-build', 'postgres'), core, core])
+        self.wal.assert_called_once()
+        self.assertEqual(self.wal.call_args.args[2:], ('e' * 64, 'c' * 64, 5001))
+        self.assertEqual(self.owners, 10)
+        self.http.Client.assert_called_once_with(timeout=20, trust_env=False)
+        self.client.put.assert_called_once_with('http://127.0.0.1:5001/test', timeout=20)
+        self.assertEqual(self.client.get.call_count, 2)
+        self.assertEqual(self.popen.call_args.args[0],
+                         [sys.executable, 'scripts/mock_llm.py', '--port', '0', '--host', '0.0.0.0'])
+        self.assertEqual(self.env['AWS_ENDPOINT'], 'http://host.docker.internal:5001')
+        self.assertEqual(self.imports, [b'core'])
+        self.assertEqual(self.source['DATABASE_URL'], 'private')
+        events = [(args, data) for args, data in self.commands if args[0] == sys.executable
+                  or args[:2] in (('docker', 'kill'), ('docker', 'wait')) or 'pg_dump' in args or data is not None]
+        before, kill, wait, *copies, after = events
+        self.assertEqual(kill[0], ('docker', 'kill', '-s', 'SIGKILL', 'd' * 64))
+        self.assertEqual(wait[0], ('docker', 'wait', 'd' * 64))
+        self.assertEqual([a[-1] for a, _ in copies],
+                         ['core', 'postgres'])
+        for (args, data), phase in [(before, 'before'), (after, 'after')]:
+            self.assertEqual(args[-2], phase)
+            self.assertEqual(data, self.admin.encode())
+        self.assertEqual(before[0][-1], after[0][-1])
+        self.assertNotIn(self.admin, self.err.getvalue() + self.out.getvalue())
+
+    def test_no_restore_after_wrong_exit(self):
+        self.exit_code = b'0'
+        with self.assertRaisesRegex(RuntimeError, 'SIGKILL'):
+            ext.check(self.env)
+        self.assertFalse(any('pg_dump' in args for args, _ in self.commands))
+        self.cleaned()
+
+    def test_failed_dump_never_restarts(self):
+        def fail_dump(argv, **kwargs):
+            if 'pg_dump' in argv and argv[-1] == 'core':
+                raise subprocess.CalledProcessError(1, 'pg_dump')
+            return self.command(argv, **kwargs)
+
+        self.run_cmd.side_effect = fail_dump
+        with self.assertRaises(subprocess.CalledProcessError):
+            ext.check(self.env)
+        self.assertFalse(self.restored)
+        self.assertFalse(any(args[-1].startswith('ALTER DATABASE') for args, _ in self.commands))
+        self.assertFalse(any('psql' in args and data is not None for args, data in self.commands))
+        self.cleaned()
+
+    def test_failed_import_never_restarts(self):
+        def fail_import(argv, **kwargs):
+            if 'psql' in argv and kwargs['input'] == b'\xff\r\ncore':
+                raise subprocess.CalledProcessError(1, 'psql')
+            return self.command(argv, **kwargs)
+
+        self.run_cmd.side_effect = fail_import
+        with self.assertRaises(subprocess.CalledProcessError):
+            ext.check(self.env)
+        self.assertEqual(self.imports, [])
+        self.assertEqual([args[-1] for args, _ in self.commands if args[0] == 'up'], ['postgres', 'core'])
+        self.cleaned()
+
+    def test_wrong_durable_state(self):
+        self.state = b'1|0|RecoveryKeep'
+        with self.assertRaisesRegex(RuntimeError, 'stopped-server'):
+            ext.check(self.env)
+        self.cleaned()
+
+    def test_duplicate_in_same_batch(self):
+        self.reports.append(self.reports[0])
+        with self.assertRaisesRegex(RuntimeError, 'recovery reports'):
+            ext.check(self.env)
+        self.cleaned()
 
 
 if __name__ == '__main__':
