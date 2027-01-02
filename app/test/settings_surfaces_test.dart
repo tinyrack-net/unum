@@ -114,29 +114,14 @@ void main() {
           if (route is GoRoute && path.startsWith('/settings/')) path,
       ],
       unorderedEquals([
-        for (final c in SettingsCategory.values) Routes.settingsCategory(c),
+        for (final c in SettingsCategory.values)
+          if (c != SettingsCategory.capsules) Routes.settingsCategory(c),
         for (final c in SettingsCategory.destinations) '/settings/search/${c.slug}',
         for (final suffix in [..._collections, ..._details, ..._editors]) ...[
           '/settings/$suffix',
           '/settings/search/$suffix',
         ],
-        for (final suffix in [
-          'search',
-          'files/manage',
-          'files/browse',
-          'notes/browse',
-          'notes/browse/:id',
-          'devices',
-          'features',
-          ':unknown',
-          'notes/:id',
-          'capsules/:id',
-          'scheduled-tasks/browse',
-          'scheduled-tasks/:task',
-          'scheduled-tasks/:task/edit',
-          'scheduled-tasks/:task/duplicate',
-        ])
-          '/settings/$suffix',
+        for (final suffix in ['search', ':unknown']) '/settings/$suffix',
       ]),
     );
   });
@@ -171,7 +156,6 @@ void main() {
         for (final path in _editors) '/search/settings/$path',
       ],
       _Role.viewer: ['/capsules/:id', '/search/capsules/:id'],
-      _Role.redirect: ['/search/settings/capsules', '/search/settings/capsules/:id'],
     };
     final roles = <String, _Role>{};
     for (final entry in inventory.entries) {
@@ -251,8 +235,9 @@ void main() {
       'mcp_editor': 'Select Select Select',
       'mcp_page': 'Editor Zone',
       'notes_page': 'Danger Select AccessChoice',
-      'pod_management': 'Menu AdaptiveEditor AdaptiveEditor Danger Dialog Danger Danger Danger Select Select',
-      'pods_page': 'Danger Viewer Danger Menu',
+      'capsule_management':
+          'Menu AdaptiveEditor AdaptiveEditor Danger Dialog Danger Danger Danger Select Select',
+      'capsule_viewer': 'Danger Viewer Danger Menu',
       'policy_page': 'Select Danger',
       'provider_options': 'Select Select',
       'provider_headers': 'Dialog Dialog', // Insert a reference or enter a new write-only value.

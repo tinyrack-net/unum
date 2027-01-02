@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:unum_app/src/pages/pod_browser.dart';
+import 'package:unum_app/src/pages/capsule_browser.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -57,17 +57,19 @@ void main() {
         client: MockClient((r) async {
           expect(r.url.path, '/api/capsules/-/library');
           return http.Response(
-            jsonEncode([
-              {
-                'id': 'shop',
-                'title': 'Shop',
-                'revision': 1,
-                'has_view': true,
-                'has_browser': browser,
-                'browser': true,
-                'run_allowed': false,
-              },
-            ]),
+            jsonEncode({
+              'items': [
+                {
+                  'id': 'shop',
+                  'title': 'Shop',
+                  'revision': 1,
+                  'has_view': true,
+                  'has_browser': browser,
+                  'browser': true,
+                  'run_allowed': false,
+                },
+              ],
+            }),
             200,
           );
         }),
@@ -77,7 +79,7 @@ void main() {
       final l = t.element(find.byType(CapsulesSettings)).l10n;
       expect(find.text(l.capsuleRunBlocked), findsOneWidget);
       expect(find.byType(TRSwitch), findsNothing);
-      expect(find.byType(PodBrowser), findsNothing);
+      expect(find.byType(CapsuleBrowser), findsNothing);
       expect(find.text('Open capsule'), findsNothing);
     });
   }
@@ -118,6 +120,17 @@ void main() {
     expect(page.nextCursor, 'next');
   });
 
+  test('paged library rejects a bare list and a mismatched lookup', () async {
+    expect(() => CapsulePage.fromJson([]), throwsFormatException);
+    final api = CoreApi(
+      const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
+      client: MockClient(
+        (_) async => http.Response('{"items":[{"id":"other","title":"Other","revision":1}]}', 200),
+      ),
+    );
+    await expectLater(api.capsulePage(id: 'one'), throwsFormatException);
+  });
+
   test('library identifies capsules by id, independently of scheduling names', () async {
     final api = CoreApi(
       const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
@@ -132,11 +145,13 @@ void main() {
           'tools': ['getCount'],
         };
         return http.Response(
-          jsonEncode([
-            view,
-            view,
-            {'id': 'job', 'title': 'Example', 'revision': 1, 'has_view': false},
-          ]),
+          jsonEncode({
+            'items': [
+              view,
+              view,
+              {'id': 'job', 'title': 'Example', 'revision': 1, 'has_view': false},
+            ],
+          }),
           200,
         );
       }),
@@ -152,15 +167,17 @@ void main() {
         expect(r.method, 'GET');
         if (r.url.path == '/api/capsules/-/library') {
           return http.Response(
-            jsonEncode([
-              {
-                'id': 'job',
-                'title': 'Job',
-                'revision': 1,
-                'has_view': false,
-                'tools': ['run'],
-              },
-            ]),
+            jsonEncode({
+              'items': [
+                {
+                  'id': 'job',
+                  'title': 'Job',
+                  'revision': 1,
+                  'has_view': false,
+                  'tools': ['run'],
+                },
+              ],
+            }),
             200,
           );
         }
@@ -239,14 +256,19 @@ void main() {
   });
   test('browser bundle and requests use revision-bound owner endpoints', () async {
     const summary = {'id': 'a b', 'title': 'Shop', 'revision': 8};
-    final legacy = PodSummary.fromJson(summary);
+    final legacy = CapsuleSummary.fromJson(summary);
     expect(legacy.hasBrowser, isFalse);
     expect(legacy.browser, isFalse);
     expect(legacy.internet, isFalse);
     expect(legacy.personalData, isFalse);
-    final pod = PodSummary.fromJson({...summary, 'has_view': true, 'has_browser': true, 'browser': true});
-    expect(pod.hasBrowser, isTrue);
-    expect(pod.browser, isTrue);
+    final card = CapsuleSummary.fromJson({
+      ...summary,
+      'has_view': true,
+      'has_browser': true,
+      'browser': true,
+    });
+    expect(card.hasBrowser, isTrue);
+    expect(card.browser, isTrue);
     var revision = 8;
     final api = CoreApi(
       const CoreConfig(baseUrl: 'https://example.test', token: 'test'),
@@ -281,18 +303,18 @@ void main() {
         );
       }),
     );
-    final bundle = await api.podBundle(pod);
+    final bundle = await api.capsuleBundle(card);
     expect(bundle.assets['lib/chart.js'], 'const chart = 1;');
     expect([bundle.html, bundle.css, bundle.js], ['markup', 'style', 'script']);
-    final result = await api.podHttp(
-      pod.id,
+    final result = await api.capsuleHttp(
+      card.id,
       revision: bundle.revision,
       browser: true,
-      request: const PodRequest(method: 'GET', path: '/data'),
+      request: const CapsuleRequest(method: 'GET', path: '/data'),
     );
     expect(result.response.body, 'ok');
     revision++;
-    await expectLater(api.podBundle(pod), throwsFormatException);
+    await expectLater(api.capsuleBundle(card), throwsFormatException);
   });
 
   testWidgets('Run Ask prompts only on open, cancel and stale consent never launch', (t) async {
@@ -303,16 +325,18 @@ void main() {
       client: MockClient((r) async {
         if (r.url.path.endsWith('/library')) {
           return http.Response(
-            jsonEncode([
-              {
-                'has_view': true,
-                'id': 'shop',
-                'title': 'Shop',
-                'has_browser': true,
-                'browser': writes > 0,
-                'revision': writes == 0 ? 1 : 3,
-              },
-            ]),
+            jsonEncode({
+              'items': [
+                {
+                  'has_view': true,
+                  'id': 'shop',
+                  'title': 'Shop',
+                  'has_browser': true,
+                  'browser': writes > 0,
+                  'revision': writes == 0 ? 1 : 3,
+                },
+              ],
+            }),
             200,
           );
         }
@@ -325,14 +349,14 @@ void main() {
     await t.pumpWidget(_app(_Session(api), 'shop'));
     await t.pumpAndSettle();
     expect(find.byType(TRSwitch), findsNothing);
-    expect(find.byType(PodBrowser), findsNothing);
+    expect(find.byType(CapsuleBrowser), findsNothing);
     for (final decision in ['Cancel', 'Allow and open']) {
       await press(t, find.text('Open capsule'));
       expect(writes, 0);
       await press(t, find.text(decision));
     }
     expect(writes, 1);
-    expect(find.byType(PodBrowser), findsNothing);
+    expect(find.byType(CapsuleBrowser), findsNothing);
     expect(find.text('Reload capsule'), findsOneWidget);
   });
 
@@ -356,10 +380,15 @@ void main() {
         );
       }),
     );
-    final result = await api.podHttp(
+    final result = await api.capsuleHttp(
       'shop',
       revision: 4,
-      request: const PodRequest(method: 'POST', path: '/items', body: '{}', contentType: 'application/json'),
+      request: const CapsuleRequest(
+        method: 'POST',
+        path: '/items',
+        body: '{}',
+        contentType: 'application/json',
+      ),
     );
     expect(result.response.status, 404);
     expect(result.response.body, 'missing');
@@ -379,7 +408,7 @@ void main() {
     await tester.tap(find.text('Subtract'));
     await tester.pumpAndSettle();
     expect(find.text('Count: 6'), findsOneWidget);
-    final fresh = await session.api.runPod('counter-0', revision: 1);
+    final fresh = await session.api.runCapsule('counter-0', revision: 1);
     expect(fresh.html, contains('Count: 3'));
   });
 
@@ -394,9 +423,11 @@ void main() {
           expect(request.url.path, '/api/capsules/-/library');
           expect(request.url.queryParameters, {'id': 'my capsule'});
           return http.Response(
-            jsonEncode([
-              {'has_view': true, 'id': 'my capsule', 'title': 'Survey', 'revision': revision},
-            ]),
+            jsonEncode({
+              'items': [
+                {'has_view': true, 'id': 'my capsule', 'title': 'Survey', 'revision': revision},
+              ],
+            }),
             200,
           );
         }

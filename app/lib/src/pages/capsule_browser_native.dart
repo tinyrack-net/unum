@@ -11,12 +11,12 @@ import 'capture_renderer.dart';
 import '../core_client.dart';
 import '../queries.dart';
 import 'capsule_refresh.dart';
-import 'pod_bridge.dart';
+import 'capsule_bridge.dart';
 
 const _type = 'net.tinyrack.unum/capsule';
 const _desktop = MethodChannel('$_type-desktop');
 
-Future<bool> podBrowserAvailable() async {
+Future<bool> capsuleBrowserAvailable() async {
   if (Platform.isLinux) {
     try {
       return await _desktop.invokeMethod<bool>('supported') ?? false;
@@ -31,7 +31,7 @@ Future<bool> podBrowserAvailable() async {
 
 // The native surface hosts the same trusted bootstrap as the web app. Capsule
 // bytes travel as base64 *data*; only the opaque child executes their JS.
-String podShell(String host, PodBundle bundle, {bool internet = false}) {
+String capsuleShell(String host, CapsuleBundle bundle, {bool internet = false}) {
   final data = base64Encode(
     utf8.encode(
       jsonEncode({
@@ -74,7 +74,7 @@ String podShell(String host, PodBundle bundle, {bool internet = false}) {
   const send = data => new Promise(resolve=>{pending=resolve;channel.postMessage(data)});
   const frame = document.createElement('iframe');
   const stop = () => channel.postMessage('stopped');
-  mounted = window.unumMountPod(frame, decode('$data'), send, stop, undefined, undefined, {
+  mounted = window.unumMountCapsule(frame, decode('$data'), send, stop, undefined, undefined, {
     loaded: () => channel.postMessage('loaded'),
     refresh: () => new Promise(resolve=>{requested=resolve;channel.postMessage('refresh')}),
   });
@@ -111,7 +111,7 @@ class _StaticHtmlSurfaceState extends _NativeSurfaceState<StaticHtmlSurface> {
       if (_active) _image = bytes;
       return null;
     }
-    if (!await podBrowserAvailable() || !_active) return null;
+    if (!await capsuleBrowserAvailable() || !_active) return null;
     if (widget.interactive && !widget.thumbnail) {
       return interactiveFileShell(widget.document, dark: widget.dark, native: true, payload: _payload);
     }
@@ -149,10 +149,10 @@ class _StaticHtmlSurfaceState extends _NativeSurfaceState<StaticHtmlSurface> {
   }
 }
 
-class PodBrowser extends StatefulWidget {
-  const PodBrowser({
+class CapsuleBrowser extends StatefulWidget {
+  const CapsuleBrowser({
     required this.queries,
-    required this.pod,
+    required this.card,
     this.covered = false,
     required this.onFailure,
     this.refresh,
@@ -162,32 +162,32 @@ class PodBrowser extends StatefulWidget {
   final CapsuleRefresh? refresh;
   final VoidCallback? onLoaded;
   final SessionQueries queries;
-  final PodSummary pod;
+  final CapsuleSummary card;
   final bool covered;
   final VoidCallback onFailure;
   @override
-  State<PodBrowser> createState() => _PodBrowserState();
+  State<CapsuleBrowser> createState() => _CapsuleBrowserState();
 }
 
-class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
+class _CapsuleBrowserState extends _NativeSurfaceState<CapsuleBrowser> {
   @override
   bool get _covered => widget.covered;
 
   Timer? _watch;
   bool _busy = false, _checking = false, _loaded = false, _refreshing = false;
   int _sequence = 0;
-  late final _bridge = PodBridge(queries: widget.queries, pod: widget.pod, refresh: widget.refresh);
+  late final _bridge = CapsuleBridge(queries: widget.queries, card: widget.card, refresh: widget.refresh);
   final _window = Stopwatch()..start();
   int _calls = 0;
 
   @override
   Future<String?> _load() async {
-    final pod = widget.pod;
-    if (!pod.canRunBrowser) return null;
-    final bundle = await widget.queries.api.podBundle(pod);
-    final host = await rootBundle.loadString('web/pod_host.js');
+    final card = widget.card;
+    if (!card.canRunBrowser) return null;
+    final bundle = await widget.queries.api.capsuleBundle(card);
+    final host = await rootBundle.loadString('web/capsule_host.js');
     if (!_active) return null;
-    return podShell(host, bundle, internet: pod.internet);
+    return capsuleShell(host, bundle, internet: card.internet);
   }
 
   @override
@@ -202,7 +202,7 @@ class _PodBrowserState extends _NativeSurfaceState<PodBrowser> {
 
   void _announce() {
     final status = widget.refresh?.pageStatus.value;
-    if (status != null) unawaited(_push('refresh', PodBridge.pageJson(status)));
+    if (status != null) unawaited(_push('refresh', CapsuleBridge.pageJson(status)));
   }
 
   Future<void> _push(String kind, String status) async {

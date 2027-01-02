@@ -63,12 +63,12 @@ const _commands = {
   'resetBrowser',
   'replaceSecret',
   'deleteSecret',
-  'importPod',
-  'updatePodMetadata',
-  'managePod',
-  'setPodPermissions',
-  'podHttp',
-  'runPod',
+  'importCapsule',
+  'updateCapsuleMetadata',
+  'manageCapsule',
+  'setCapsulePermissions',
+  'capsuleHttp',
+  'runCapsule',
   'saveCapsuleSources',
   'uninstallCapsule',
   'setRetention',
@@ -322,7 +322,7 @@ void main() {
           if (confirmed) await api.deleteSecret(id);
           await changeSchedule(task, 'pause');
           await api.instructions(draft);
-          await api.managePod(pod, 'remove');
+          await api.manageCapsule(card, 'remove');
         }));
         runRead(api.resetBrowser);
       }
@@ -334,7 +334,7 @@ void main() {
       'deleteSecret',
       'changeSchedule',
       'instructions',
-      'managePod',
+      'manageCapsule',
       'resetBrowser',
     ]) {
       expect(issues, contains(contains('UI-A02 $command must')));
@@ -383,7 +383,7 @@ void main() {
         'notes_page.dart',
         'prompts_page.dart',
         'system_prompts_page.dart',
-        'pods_page.dart',
+        'capsule_viewer.dart',
         'schedules_page.dart',
         'skills_page.dart',
         'vault_page.dart',

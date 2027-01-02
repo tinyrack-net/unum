@@ -1,4 +1,4 @@
-#include "pod_desktop.h"
+#include "capsule_desktop.h"
 
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
@@ -66,7 +66,7 @@ bool AllowedUri(ICoreWebView2NavigationStartingEventArgs* args, bool frame) {
 
 // One viewer at a time. WebView2 completions and events run on the Flutter
 // platform STA. Weak callbacks cannot revive a disposed or replaced viewer.
-struct PodDesktop::Session : std::enable_shared_from_this<Session> {
+struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
   Session(Channel& messenger, HWND parent, std::string key, RECT rect)
       : channel(messenger), view(parent), id(std::move(key)), bounds(rect) {}
   // A capture never attaches to the Flutter HWND or the interactive profile.
@@ -411,7 +411,7 @@ struct PodDesktop::Session : std::enable_shared_from_this<Session> {
   }
 };
 
-PodDesktop::PodDesktop(flutter::BinaryMessenger* messenger, HWND view)
+CapsuleDesktop::CapsuleDesktop(flutter::BinaryMessenger* messenger, HWND view)
     : channel_(messenger, "net.tinyrack.unum/capsule-desktop",
                &flutter::StandardMethodCodec::GetInstance()),
       capture_channel_(messenger, "net.tinyrack.unum/capsule-capture",
@@ -493,7 +493,7 @@ PodDesktop::PodDesktop(flutter::BinaryMessenger* messenger, HWND view)
   });
 }
 
-PodDesktop::~PodDesktop() {
+CapsuleDesktop::~CapsuleDesktop() {
   capture_channel_.SetMethodCallHandler(nullptr);
   capture_.reset();
   channel_.SetMethodCallHandler(nullptr);

@@ -243,7 +243,7 @@ class _PermissionPageState extends State<PermissionPage> {
   late final queries = widget.session.queries;
   List<SkillSummary> skills = [];
   List<McpServerInfo> servers = [];
-  List<PodSummary> pods = [];
+  List<CapsuleSummary> capsuleCards = [];
   List<PolicyTool> catalog = [];
   Map<String, String> globalRules = {};
   Map<String, String> globalSkills = {};
@@ -268,17 +268,17 @@ class _PermissionPageState extends State<PermissionPage> {
       fallback = global.mode;
       if (widget.scope == PermissionScope.capsules) {
         // The tool catalog omits view-only capsules. Read the whole library.
-        final installed = <String, PodSummary>{};
+        final installed = <String, CapsuleSummary>{};
         String? cursor;
         do {
           final page = await queries.readCapsules('', cursor);
           if (!mounted) return;
-          for (final pod in page.items) {
-            installed[pod.id] = pod;
+          for (final card in page.items) {
+            installed[card.id] = card;
           }
           cursor = page.nextCursor;
         } while (cursor != null);
-        pods = installed.values.toList();
+        capsuleCards = installed.values.toList();
       } else if (widget.skills) {
         final (list, access) = await (queries.fetch(Queries.skills), queries.fetch(Queries.skillAccess)).wait;
         skills = list;
@@ -303,7 +303,7 @@ class _PermissionPageState extends State<PermissionPage> {
         ).wait;
         catalog = tools;
         servers = connections;
-        pods = library;
+        capsuleCards = library;
       }
       if (mounted) setState(() => ready = true);
     } catch (e) {
@@ -342,7 +342,7 @@ class _PermissionPageState extends State<PermissionPage> {
     }
     final snapshot = ready ? policy : widget.policy ?? ToolPolicy(mode: 'auto', rules: {});
     final groups = widget.scope == PermissionScope.capsules
-        ? _capsules(l, pods, globalRules)
+        ? _capsules(l, capsuleCards, globalRules)
         : widget.skills
         ? [
             for (final system in [false, true])
@@ -364,7 +364,7 @@ class _PermissionPageState extends State<PermissionPage> {
               ),
             PermissionGroup('skill:project:*', l.permProjectSkills, []),
           ]
-        : _tools(l, catalog, servers, pods, widget.service, loading: !ready);
+        : _tools(l, catalog, servers, capsuleCards, widget.service, loading: !ready);
     final profile = widget.profile;
     final service = widget.service == null ? null : 'service:${widget.service!.id}:';
     final known = {
@@ -416,7 +416,11 @@ class _PermissionPageState extends State<PermissionPage> {
   }
 }
 
-List<PermissionGroup> _capsules(AppLocalizations l, List<PodSummary> installed, Map<String, String> global) {
+List<PermissionGroup> _capsules(
+  AppLocalizations l,
+  List<CapsuleSummary> installed,
+  Map<String, String> global,
+) {
   final actions = {
     'read': l.factAccessRead,
     'create': l.environmentsCreate,
@@ -437,7 +441,7 @@ List<PermissionGroup> _capsules(AppLocalizations l, List<PodSummary> installed, 
   ];
   return [
     PermissionGroup('defaults', l.capsulePermissionDefaults, items()),
-    for (final pod in installed) PermissionGroup('installed:${pod.id}', pod.title, items(pod.id)),
+    for (final card in installed) PermissionGroup('installed:${card.id}', card.title, items(card.id)),
   ];
 }
 
@@ -447,7 +451,7 @@ List<PermissionGroup> _tools(
   AppLocalizations l,
   List<PolicyTool> catalog,
   List<McpServerInfo> servers,
-  List<PodSummary> pods,
+  List<CapsuleSummary> capsuleCards,
   McpServerInfo? only, {
   bool loading = false,
 }) {
@@ -629,8 +633,8 @@ List<PermissionGroup> _tools(
       'schedule_delete': l.commonDelete,
     }),
     group('capsule__*', l.permCapsuleTools, {
-      for (final pod in pods)
-        for (final t in pod.tools) 'capsule__${pod.id}__$t': '${pod.title} · $t',
+      for (final card in capsuleCards)
+        for (final t in card.tools) 'capsule__${card.id}__$t': '${card.title} · $t',
     }),
     group('*', l.permOtherTools, {
       'runtime_run': l.activityRunCode,

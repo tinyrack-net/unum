@@ -4,7 +4,7 @@ part of 'capsules_page.dart';
 Future<bool?> showCapsuleAccessEditor(
   BuildContext context,
   AppSession session,
-  PodSummary item,
+  CapsuleSummary item,
   CapsuleAccess access,
   List<SecretInfo> secrets,
   List<EnvInfo> envs,
@@ -40,7 +40,7 @@ class _CapsuleAccessEditor extends StatefulWidget {
   });
   final AppSession session;
   final bool accountsOnly;
-  final PodSummary item;
+  final CapsuleSummary item;
   final CapsuleAccess access;
   final List<SecretInfo> secrets;
   final List<EnvInfo> envs;

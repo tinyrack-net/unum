@@ -88,7 +88,7 @@ flutter:
   assets:
     - assets/icons/
     - assets/model/
-    - web/pod_host.js
-    - web/pod_action.js
-    - web/pod_layout.js
+    - web/capsule_host.js
+    - web/capsule_action.js
+    - web/capsule_layout.js
     - web/capture_renderer.js

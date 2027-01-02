@@ -37,7 +37,7 @@ class ThisComputer extends ChangeNotifier {
   CoreConfig? _config;
   late String _key;
   bool? _choice;
-  bool get needsConsent => bundled && _choice == null;
+  bool get needsConsent => _config != null && bundled && _choice == null;
   bool get enabled => _choice == true;
   String? name;
   String? _token;
@@ -124,8 +124,6 @@ class ThisComputer extends ChangeNotifier {
         final candidate = environmentName(Platform.localHostname, envs.map((e) => e.name).toSet());
         final created = await api.createEnv(name: candidate);
         if (stale()) return;
-        await _prefs.remove('$key.mcp.native');
-        if (stale()) return;
         name = candidate;
         _token = created.pairingToken;
       }
@@ -143,13 +141,9 @@ class ThisComputer extends ChangeNotifier {
   late McpStore _store;
 
   /// envd reads and saves the settings itself; clients edit them through the server.
-  Future<String?> _mcpPath(String token, String? id) async {
+  Future<String?> _mcpPath(String token) async {
     try {
-      // Only the pre-release editor used preferences. Migrate them once.
-      final legacy = "$_key.mcp.${id ?? 'native'}";
-      final path = await _store.prepare(token, legacy: _prefs.getString(legacy));
-      await _prefs.remove(legacy);
-      return path;
+      return await _store.prepare(token);
     } catch (_) {
       // A broken local file must not take down shell or the other environments.
       return null;
@@ -161,7 +155,7 @@ class ThisComputer extends ChangeNotifier {
       final native = _native = _Envd(_config!, name!, _token!, notifyListeners);
       final epoch = _epoch;
       unawaited(
-        _mcpPath(_token!, null).then((path) async {
+        _mcpPath(_token!).then((path) async {
           if (epoch != _epoch || native != _native) return;
           native.mcp = path;
           await native.start();
@@ -221,8 +215,6 @@ class ThisComputer extends ChangeNotifier {
         final candidate = environmentName('$parent-wsl-${d.name}', envs.map((e) => e.name).toSet());
         final created = await api.createEnv(name: candidate, wsl: WslOrigin(parent, d.name, d.version));
         if (epoch != _epoch) return;
-        await _prefs.remove('$_key.mcp.${d.id}');
-        if (epoch != _epoch) return;
         final current = jsonDecode(_prefs.getString(key) ?? '{}') as Map;
         await _prefs.setString(
           key,
@@ -237,7 +229,7 @@ class ThisComputer extends ChangeNotifier {
         prefs['token'] as String,
         notifyListeners,
         distribution: d,
-        mcp: await _mcpPath(prefs['token'] as String, d.id),
+        mcp: await _mcpPath(prefs['token'] as String),
       );
       if (epoch != _epoch || !wslEnabled(d.id) || _guests.containsKey(d.id)) return;
       _guests[d.id] = guest;
@@ -270,6 +262,7 @@ class ThisComputer extends ChangeNotifier {
     _epoch++;
     _refreshing = null;
     _scan?.cancel();
+    _scan = null;
     _pairing.clear();
     _errors.clear();
     discoveryError = null;
@@ -303,13 +296,19 @@ class _Envd {
   int _restarts = 0;
   Timer? _retry;
 
-  Future<void> start() async {
-    if (_proc != null || !active || state == EnvdState.starting) return;
+  Future<void>? _starting;
+  Future<void> start() {
+    if (_proc != null || !active || state == EnvdState.starting) return Future.value();
+    return _starting ??= _start().whenComplete(() => _starting = null);
+  }
+
+  Future<void> _start() async {
     final generation = ++_generation;
     state = EnvdState.starting;
     error = null;
     log.clear();
     changed();
+    if (generation != _generation) return;
     final base = Uri.parse(CoreConfig.normalize(config.baseUrl));
     final ws = base.replace(scheme: base.scheme == 'https' ? 'wss' : 'ws').toString();
     try {
@@ -329,6 +328,7 @@ class _Envd {
       );
       if (generation != _generation) {
         proc.kill();
+        await proc.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
         return;
       }
       _proc = proc;
@@ -382,7 +382,11 @@ class _Envd {
     _proc = null;
     state = EnvdState.off;
     error = null;
-    if (proc != null) {
+    // A process may still be spawning. Its invalidated generation owns
+    // the late handle; wait for it before admitting another direct login.
+    if (proc == null) {
+      await _starting;
+    } else {
       unawaited(proc.stdin.close().catchError((_) {}));
       await proc.exitCode.timeout(
         const Duration(seconds: 5),

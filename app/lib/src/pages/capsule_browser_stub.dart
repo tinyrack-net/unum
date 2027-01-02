@@ -4,10 +4,10 @@ import '../core_client.dart';
 import '../queries.dart';
 import 'capsule_refresh.dart';
 
-class PodBrowser extends StatelessWidget {
-  const PodBrowser({
+class CapsuleBrowser extends StatelessWidget {
+  const CapsuleBrowser({
     required SessionQueries queries,
-    required PodSummary pod,
+    required CapsuleSummary card,
     bool covered = false,
     required VoidCallback onFailure,
     CapsuleRefresh? refresh,
@@ -18,7 +18,7 @@ class PodBrowser extends StatelessWidget {
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
-Future<bool> podBrowserAvailable() async => false;
+Future<bool> capsuleBrowserAvailable() async => false;
 
 class StaticHtmlSurface extends StatelessWidget {
   const StaticHtmlSurface({

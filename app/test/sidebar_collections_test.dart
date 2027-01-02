@@ -113,7 +113,7 @@ void main() {
     expect(requests.last.queryParameters['cursor'], cursor);
   });
 
-  test('project directory accepts legacy lists and rejects cycling cursors', () async {
+  test('project directory rejects unpaged lists and rejects cycling cursors', () async {
     var legacy = true;
     final api = CoreApi(
       _config,
@@ -131,7 +131,7 @@ void main() {
         ),
       ),
     );
-    expect((await api.projects()).single.name, 'Folder 0');
+    await expectLater(api.projects(), throwsFormatException);
     legacy = false;
     await expectLater(api.projects(), throwsA(isA<ApiException>()));
   });

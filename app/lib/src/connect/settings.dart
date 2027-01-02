@@ -24,7 +24,7 @@ class _ConnectSettingsState extends State<ConnectSettings> {
   ConnectServiceSettings? service;
   Timer? refresh;
   bool busy = false, failed = false, uncertain = false;
-  bool denied = false, legacy = false;
+  bool denied = false;
   bool get direct => widget.api.config.connectClient == null;
 
   @override
@@ -54,7 +54,7 @@ class _ConnectSettingsState extends State<ConnectSettings> {
     } finally {
       if (mounted) {
         setState(() => busy = false);
-        if (!legacy && !uncertain && service?.state == ConnectServiceState.starting) {
+        if (!uncertain && service?.state == ConnectServiceState.starting) {
           refresh = Timer(const Duration(seconds: 3), load);
         }
       }
@@ -71,14 +71,7 @@ class _ConnectSettingsState extends State<ConnectSettings> {
       service = null;
       return;
     }
-    try {
-      service = await widget.api.connectSettings();
-      legacy = service!.legacy;
-    } on ApiException catch (e) {
-      if (e.status != 404 && e.status != 405) rethrow;
-      legacy = true;
-      service = null;
-    }
+    service = await widget.api.connectSettings();
   }
 
   Future<void> change(ConnectServiceSettings reviewed, {required bool notifications}) async {
@@ -214,8 +207,6 @@ class _ConnectSettingsState extends State<ConnectSettings> {
           SettingsEmptyState(l.connectDirect)
         else if (denied)
           SettingsEmptyState(l.viewerDenied)
-        else if (legacy)
-          SettingsEmptyState(l.connectAdminUpgrade)
         else if (service case final value?)
           options(l, value)
         else if (busy)

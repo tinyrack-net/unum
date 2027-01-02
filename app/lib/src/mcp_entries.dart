@@ -15,7 +15,6 @@ class McpEntry {
       name = server.name,
       env = null,
       local = null,
-      legacy = false,
       toolNames = [for (final t in server.tools) t.name];
 
   McpEntry.local(EnvInfo this.env, LocalMcpServer this.local)
@@ -23,30 +22,20 @@ class McpEntry {
       title = local.name,
       name = local.name,
       server = null,
-      legacy = false,
       toolNames = env.mcpTools[local.name] ?? local.toolNames ?? const [];
-
-  /// Reported by an envd that cannot be managed through the server.
-  McpEntry.legacy(EnvInfo this.env, this.name, this.toolNames)
-    : id = localId(env.name, name),
-      title = name,
-      server = null,
-      local = null,
-      legacy = true;
 
   final String id, title, name;
   final McpServerInfo? server;
   final EnvInfo? env;
   final LocalMcpServer? local;
   final List<String> toolNames;
-  final bool legacy;
 
   bool get isLocal => env != null;
 
   /// The environment is connected, turned on and accepts settings changes.
   bool get manageable {
     final e = env;
-    return e == null || (!legacy && e.enabled && e.state == 'connected' && e.mcpConfig);
+    return e == null || (e.enabled && e.state == 'connected' && e.mcpConfig);
   }
 
   McpState get state {
@@ -100,10 +89,8 @@ class McpEntry {
 List<McpEntry> mcpEntries(List<McpServerInfo> servers, List<EnvInfo> envs) {
   final out = [for (final s in servers) McpEntry.remote(s)];
   for (final e in envs) {
-    if (e.mcpServers.isNotEmpty) {
-      out.addAll([for (final s in e.mcpServers) McpEntry.local(e, s)]);
-    } else if (!e.mcpConfig) {
-      out.addAll([for (final t in e.mcpTools.entries) McpEntry.legacy(e, t.key, t.value)]);
+    for (final server in e.mcpServers) {
+      out.add(McpEntry.local(e, server));
     }
   }
   int rank(McpEntry x) => x.needsAttention ? 0 : 1;
@@ -303,10 +290,7 @@ enum McpField { name, url, command, folder, variables }
 /// A plain sentence for a raw envd or server error, and the field to check.
 (String, McpField?) explainMcpError(AppLocalizations l, String raw) {
   final text = raw.toLowerCase();
-  // Keep compatibility with envd versions returning only the OS message.
-  if (text.contains('mcp_untrusted_mount_point') ||
-      text.contains('os error 448') ||
-      text.contains('untrusted mount point')) {
+  if (text.contains('mcp_untrusted_mount_point')) {
     return (l.mcpMount, text.contains('mcp_cwd_invalid') ? McpField.folder : McpField.command);
   }
   if (text.contains('mcp_cwd_invalid')) return (l.mcpBadFolder, McpField.folder);

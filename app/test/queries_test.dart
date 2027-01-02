@@ -30,22 +30,22 @@ class _Api implements CoreApi {
 
 void main() {
   test('browser access rechecks consent independently of a pending detail read', () async {
-    const pod = PodSummary('a', 'A', 1, browser: true, hasBrowser: true, hasView: true);
+    const card = CapsuleSummary('a', 'A', 1, browser: true, hasBrowser: true, hasView: true);
     final api = _Api();
     final q = SessionQueries(api);
     addTearDown(q.dispose);
     final pending = q.fetch(q.capsule('a'));
-    final check = q.checkPodBrowserAccess(pod);
+    final check = q.checkCapsuleBrowserAccess(card);
     expect(api.libraries, hasLength(2));
     api.libraries.last.complete(
-      const CapsulePage([PodSummary('a', 'A', 1, hasBrowser: true, hasView: true)]),
+      const CapsulePage([CapsuleSummary('a', 'A', 1, hasBrowser: true, hasView: true)]),
     );
     expect(await check, isFalse);
-    api.libraries.first.complete(const CapsulePage([pod]));
+    api.libraries.first.complete(const CapsulePage([card]));
     await pending;
     expect(q.peek(q.capsule('a'))!.canRunBrowser, isFalse);
-    final allowed = q.checkPodBrowserAccess(pod);
-    api.libraries.last.complete(const CapsulePage([pod]));
+    final allowed = q.checkCapsuleBrowserAccess(card);
+    api.libraries.last.complete(const CapsulePage([card]));
     expect(await allowed, isTrue);
   });
   const old = FileTimeline(0, 1, 42, []), fresh = FileTimeline(0, 0, 0, []);

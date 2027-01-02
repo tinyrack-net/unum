@@ -140,16 +140,16 @@ class _Api implements CoreApi {
     pendingCapsules = null;
     if (pending != null) return pending.future;
     if (q == 'paged') {
-      if (cursor != null) return CapsulePage([PodSummary('tail', '$title tail', 1)]);
-      return CapsulePage([for (var i = 0; i < 48; i++) PodSummary('$i', '$title $i', 1)], 'second');
+      if (cursor != null) return CapsulePage([CapsuleSummary('tail', '$title tail', 1)]);
+      return CapsulePage([for (var i = 0; i < 48; i++) CapsuleSummary('$i', '$title $i', 1)], 'second');
     }
     if (q == 'missing') return const CapsulePage([]);
-    if (q == 'server') return const CapsulePage([PodSummary('x', 'Ranked result', 1)]);
+    if (q == 'server') return const CapsulePage([CapsuleSummary('x', 'Ranked result', 1)]);
     if (failures > 0) {
       failures--;
       throw const ApiException(503, 'Unavailable');
     }
-    return CapsulePage([PodSummary(title, title, 1)]);
+    return CapsulePage([CapsuleSummary(title, title, 1)]);
   }
 
   final scheduleFilters = <(String?, String?)>[];
@@ -611,7 +611,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 300));
     search(' server ');
     await t.pump(const Duration(milliseconds: 300));
-    delayed.complete(const CapsulePage([PodSummary('late', 'Stale result', 1)]));
+    delayed.complete(const CapsulePage([CapsuleSummary('late', 'Stale result', 1)]));
     await t.pumpAndSettle();
     expect(find.text('Ranked result'), findsOneWidget);
     expect(find.text('Stale result'), findsNothing);

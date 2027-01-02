@@ -18,6 +18,7 @@ ServerStatus status(bool configured, [String? mode]) => ServerStatus.fromJson({
   'version': 'test',
   'configured': configured,
   'auth': {'mode': mode ?? 'password', 'display_name': 'Example ID'},
+  'protocol_version': appProtocolVersion,
   'llm_defaults': {'presets': [], 'base_url': '', 'model': '', 'has_key': false},
 });
 

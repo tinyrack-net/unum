@@ -20,7 +20,7 @@ import 'package:unum_app/src/settings_framework.dart';
 
 import 'capture_fonts.dart';
 
-class _Version implements PodVersion {
+class _Version implements CapsuleVersion {
   _Version(this.revision);
   @override
   final int revision;
@@ -30,7 +30,7 @@ class _Version implements PodVersion {
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
 }
 
-class _Source extends _Version implements PodSource {
+class _Source extends _Version implements CapsuleSource {
   _Source(super.revision);
   @override
   String get id => 'counter';
@@ -92,9 +92,13 @@ class _Api implements CoreApi {
   int runs = 0;
   bool allowRun = false;
   @override
-  Future<PodView> runPod(String id, {required int revision, Map<String, String> fields = const {}}) async {
+  Future<CapsuleView> runCapsule(
+    String id, {
+    required int revision,
+    Map<String, String> fields = const {},
+  }) async {
     if (!allowRun) fail('Unexpected execution');
-    return PodView(revision, '<p>Account snapshot ${++runs}</p>');
+    return CapsuleView(revision, '<p>Account snapshot ${++runs}</p>');
   }
 
   Map<String, dynamic> accessResponse = _access;
@@ -138,20 +142,20 @@ class _Api implements CoreApi {
   @override
   Future<List<BrowserProfile>> browserProfiles() async => [const BrowserProfile('work', 'Work')];
 
-  var item = PodSummary.fromJson({'has_view': true, 'id': 'counter', 'title': 'Counter', 'revision': 2});
+  var item = CapsuleSummary.fromJson({'has_view': true, 'id': 'counter', 'title': 'Counter', 'revision': 2});
   final writes = <(String, String?, int?)>[];
   final metadata = <(String, String, String, String, String)>[];
   @override
-  Future<PodSummary> updatePodMetadata(
-    PodSummary pod, {
+  Future<CapsuleSummary> updateCapsuleMetadata(
+    CapsuleSummary card, {
     required String title,
     required String description,
     required String icon,
     required String color,
   }) async {
-    if (pod.hasView) expect(pod, same(item));
-    metadata.add((pod.id, title, description, icon, color));
-    return pod;
+    if (card.hasView) expect(card, same(item));
+    metadata.add((card.id, title, description, icon, color));
+    return card;
   }
 
   final imports = <String>[];
@@ -162,29 +166,34 @@ class _Api implements CoreApi {
     reads++;
     return CapsulePage([
       item,
-      const PodSummary('automation', 'Daily report', 1, tools: ['run']),
+      const CapsuleSummary('automation', 'Daily report', 1, tools: ['run']),
     ]);
   }
 
   @override
-  Future<PodSummary?> managePod(PodSummary pod, String op, {String? title, int? sourceRevision}) async {
-    expect(pod, same(item));
+  Future<CapsuleSummary?> manageCapsule(
+    CapsuleSummary card,
+    String op, {
+    String? title,
+    int? sourceRevision,
+  }) async {
+    expect(card, same(item));
     writes.add((op, title, sourceRevision));
     if (conflict) throw const ApiException(409, 'Conflict');
     return op == 'delete' ? null : item;
   }
 
   @override
-  Future<List<PodVersion>> podHistory(String id) async => [_Version(2), _Version(1)];
+  Future<List<CapsuleVersion>> capsuleHistory(String id) async => [_Version(2), _Version(1)];
   @override
-  Future<PodSource> podSource(String id, int revision) async => _Source(revision);
+  Future<CapsuleSource> capsuleSource(String id, int revision) async => _Source(revision);
   @override
-  Future<PodSummary> importPod(String sourceJson) async {
+  Future<CapsuleSummary> importCapsule(String sourceJson) async {
     imports.add(sourceJson);
     return item;
   }
 
-  // Unexpected calls, including podBundle, fail the test.
+  // Unexpected calls, including capsuleBundle, fail the test.
   @override
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');
 }
@@ -225,7 +234,7 @@ Future<_Api> _show(
   bool running = false,
   bool dark = false,
   GlobalKey? boundary,
-  PodSummary? item,
+  CapsuleSummary? item,
   Locale locale = const Locale('en'),
 }) async {
   final session = _Session();
@@ -445,7 +454,7 @@ void main() {
       await t.binding.setSurfaceSize(mobile ? const Size(390, 844) : const Size(1120, 820));
       addTearDown(() => t.binding.setSurfaceSize(null));
       final key = GlobalKey();
-      const item = PodSummary('websearch', 'Web search', 2, tools: ['lookup']);
+      const item = CapsuleSummary('websearch', 'Web search', 2, tools: ['lookup']);
       final api = await _show(t, boundary: key, item: item, dark: mobile);
       // Server projection of lookup.calls and permissions.profiles, not a client-side manifest parser.
       api.accessResponse = const {
@@ -617,7 +626,7 @@ void main() {
         return http.Response('{"id":"counter","revision":3,"title":"Counter"}', 200);
       }),
     );
-    final item = PodSummary.fromJson({
+    final item = CapsuleSummary.fromJson({
       'id': 'counter',
       'revision': 2,
       'title': 'Counter',
@@ -626,7 +635,7 @@ void main() {
       'color': 'pink',
     });
     expect((item.description, item.icon, item.color), ('Count', 'timer', 'pink'));
-    final cleared = await api.updatePodMetadata(
+    final cleared = await api.updateCapsuleMetadata(
       item,
       title: item.title,
       description: '',
@@ -643,7 +652,7 @@ void main() {
         'files': {'server.js': 'example'},
       },
     ]) {
-      final source = PodSource.fromJson({
+      final source = CapsuleSource.fromJson({
         'id': 'private',
         'title': 'Example',
         'revision': 4,
@@ -657,7 +666,7 @@ void main() {
   testWidgets('import rejects extra fields locally', (t) async {
     final api = await _show(
       t,
-      file: '{"format":"unum-pod-v1","title":"Example","code":"example","browser":true}',
+      file: '{"format":"unum-capsule-v1","title":"Example","code":"example","browser":true}',
     );
     await _pick(t);
     expect(find.byType(TRAlertDialog), findsNothing);
@@ -741,7 +750,7 @@ void main() {
   });
   testWidgets('revision is checked before review, a conflict is not replayed', (t) async {
     final api = await _show(t);
-    api.item = const PodSummary('counter', 'Counter', 2, hasView: true);
+    api.item = const CapsuleSummary('counter', 'Counter', 2, hasView: true);
     await _menu(t, 'Delete');
     expect(api.reads, 2);
     api.conflict = true;
@@ -752,7 +761,7 @@ void main() {
   });
   testWidgets('changed revision updates the list and requires a new action', (t) async {
     final api = await _show(t);
-    api.item = const PodSummary('counter', 'Updated', 3, hasView: true);
+    api.item = const CapsuleSummary('counter', 'Updated', 3, hasView: true);
     await _menu(t, 'Delete');
     expect(find.byType(TRAlertDialog), findsNothing);
     expect(find.text('Updated'), findsOneWidget);
@@ -911,7 +920,7 @@ void main() {
     await _menu(t, _l.capsuleHistory);
     t.widget<TRSelect<int>>(find.byType(TRSelect<int>)).onValueChange!(1);
     await t.pumpAndSettle();
-    api.item = const PodSummary('counter', 'Updated', 3, hasView: true);
+    api.item = const CapsuleSummary('counter', 'Updated', 3, hasView: true);
     await _tap(t, 'Restore version');
     expect(find.byType(TRAlertDialog), findsNothing);
     expect(find.textContaining('This capsule changed'), findsOneWidget);
@@ -939,14 +948,14 @@ void main() {
     expect(find.textContaining('current permissions'), findsOneWidget);
     await _tap(t, 'Cancel');
     expect(api.writes, isEmpty);
-    api.item = const PodSummary('counter', 'Counter', 2, hasView: true);
+    api.item = const CapsuleSummary('counter', 'Counter', 2, hasView: true);
     await _tap(t, 'Restore version');
     await _tap(t, 'Restore version');
     expect(api.writes, [('restore', null, 1)]);
     expect(api.reads, 5);
     expect(find.byType(TRCodeBlock), findsNothing);
   });
-  for (final format in ['unum-capsule-v1', 'unum-pod-v1']) {
+  for (final format in ['unum-capsule-v1']) {
     testWidgets('$format export warns before saving; import requires consent and only refreshes the list', (
       t,
     ) async {

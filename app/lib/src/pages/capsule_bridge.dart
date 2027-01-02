@@ -7,18 +7,18 @@ import 'capsule_refresh.dart';
 
 /// Authorizes one mounted view's requests. Both platforms share the rules;
 /// only the transport to the isolated page differs.
-class PodBridge {
-  PodBridge({required this.queries, required this.pod, required this.refresh})
-    : assert(refresh == null || (refresh.id == pod.id && refresh.revision == pod.revision));
+class CapsuleBridge {
+  CapsuleBridge({required this.queries, required this.card, required this.refresh})
+    : assert(refresh == null || (refresh.id == card.id && refresh.revision == card.revision));
   final SessionQueries queries;
-  final PodSummary pod;
+  final CapsuleSummary card;
   final CapsuleRefresh? refresh;
 
   /// False only for a definite answer. A view cannot reach anything while the
   /// server is away, so losing the connection keeps the data on screen.
   Future<bool> allowed() async {
     try {
-      return await queries.checkPodBrowserAccess(pod);
+      return await queries.checkCapsuleBrowserAccess(card);
     } on ApiException catch (e) {
       return e.connectionFailure && !e.unauthorized;
     } on TimeoutException {
@@ -47,10 +47,10 @@ class PodBridge {
 
   Future<void> _cancel(String id, int part) async {
     try {
-      await queries.api.podBrowserStream(
-        pod.id,
+      await queries.api.capsuleBrowserStream(
+        card.id,
         stream: id,
-        revision: pod.revision,
+        revision: card.revision,
         part: part,
         cancel: true,
       );
@@ -75,10 +75,10 @@ class PodBridge {
       if (cursor == null || cursor.part != part) throw const FormatException('Invalid capsule stream part');
       _streams.remove(seq);
       try {
-        final result = await queries.api.podBrowserStream(
-          pod.id,
+        final result = await queries.api.capsuleBrowserStream(
+          card.id,
           stream: cursor.id,
-          revision: pod.revision,
+          revision: card.revision,
           part: part,
           cancel: op == 'cancel',
         );
@@ -107,22 +107,27 @@ class PodBridge {
         ];
       }
       final external =
-          pod.internet &&
+          card.internet &&
           (path.startsWith('https://') || path.startsWith('http://')) &&
           method == 'GET' &&
           body == null &&
           type == null;
       if (external || path.startsWith('/api/')) {
-        return _send(seq, PodRequest(method: method, path: path, body: body, contentType: type));
+        return _send(seq, CapsuleRequest(method: method, path: path, body: body, contentType: type));
       }
     }
     throw const FormatException('Invalid capsule request');
   }
 
-  Future<List<Object?>> _send(int seq, PodRequest request) async {
-    final PodHttpOutput result;
+  Future<List<Object?>> _send(int seq, CapsuleRequest request) async {
+    final CapsuleHttpOutput result;
     try {
-      result = await queries.api.podHttp(pod.id, revision: pod.revision, browser: true, request: request);
+      result = await queries.api.capsuleHttp(
+        card.id,
+        revision: card.revision,
+        browser: true,
+        request: request,
+      );
     } on ApiException catch (e) {
       // Never repeat a write. The page reads again and decides.
       if (e.expired || const {401, 403, 404, 409, 410}.contains(e.status)) rethrow;

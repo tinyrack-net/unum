@@ -92,16 +92,6 @@ class ChatDraftStore {
       final rows = await _db?.load();
       if (!_closed && rows != null) {
         _saved.addAll(rows);
-        // Older clients saved a single panel. Only its origin may inherit it.
-        const legacyKey = 'desktop:panel';
-        if (_saved.containsKey(legacyKey)) {
-          final legacy = _readPanel(legacyKey);
-          final id = legacy?['conversation'];
-          if (id is String && id.isNotEmpty && !_saved.containsKey(_panelKey(id))) {
-            savePanel(id, legacy);
-          }
-          _write(legacyKey, null, _next);
-        }
         final raw = _saved.remove(_historyKey);
         if (raw != null) {
           final data =

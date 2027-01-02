@@ -7,12 +7,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:unum_app/src/connect/read_client.dart';
 import 'package:unum_app/src/connect/stream_wire.dart';
 import 'package:unum_app/src/core_client.dart';
+import 'package:unum_app/src/demo/demo_session.dart';
 import 'package:unum_app/src/session.dart';
 
 class _Peer {
   final input = StreamController<ConnectStreamFrame>();
   final opens = <String>[];
-  int status = 200;
+  int status = 200, protocol = appProtocolVersion;
   String id = 'verified';
   bool active = true;
   bool hold = false;
@@ -62,6 +63,7 @@ class _Peer {
                     'version': '1.0.0',
                     'configured': true,
                     'auth': {'mode': 'password'},
+                    'protocol_version': protocol,
                     'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
                   }
                 : {'items': []},
@@ -101,7 +103,7 @@ void main() {
       expectedAccount: peer.id,
       beforeCommit: () async {
         calls++;
-        expect(peer.opens, ['/api/me']);
+        expect(peer.opens, ['/api/me', '/api/status']);
         expect(app.hasSession, isFalse);
         return false;
       },
@@ -110,6 +112,49 @@ void main() {
     expect(calls, 1);
     expect(app.hasSession, isFalse);
   });
+  test('a mismatched server cannot commit a protected login', () async {
+    peer.protocol++;
+    var committed = false;
+    expect(await app.openConnect(peer.config, beforeCommit: () async => committed = true), isFalse);
+    expect(committed, isFalse);
+    expect(peer.opens, ['/api/me', '/api/status']);
+    expect(app.hasSession, isFalse);
+    expect(peer.input.hasListener, isFalse);
+  });
+  test('an incompatible saved direct login does not block a new QR pairing', () async {
+    final backend = DemoBackend('chat.new', const {});
+    backend.status['protocol_version'] = appProtocolVersion + 1;
+    await app.open(CoreConfig(baseUrl: demoOrigin, token: 'demo', backend: backend));
+    expect(app.stage, AppStage.connect);
+    expect(app.hasSession, isFalse);
+    expect(await app.openConnect(peer.config), isTrue);
+    await pumpEventQueue();
+    expect(app.accountId, peer.id);
+    expect(app.stage, AppStage.ready);
+    expect(app.error, isNull);
+  });
+
+  test('a live incompatible protected session releases routes without unlinking', () async {
+    expect(await app.openConnect(peer.config), isTrue);
+    await pumpEventQueue();
+    var cleared = false, stopped = false;
+    app.clearProtectedSession = () async {
+      cleared = true;
+    };
+    app.onConnectDispose = () => stopped = true;
+    peer.protocol++;
+    app.checkConnection();
+    await pumpEventQueue();
+    expect(stopped, isTrue);
+    expect(cleared, isFalse);
+    expect(app.clearProtectedSession, isNull);
+    expect(app.stage, AppStage.connect);
+    expect(app.hasSession, isFalse);
+    expect(app.config, isNull);
+    expect(peer.input.hasListener, isFalse);
+    expect(app.recovery.active, isFalse);
+  });
+
   test('wrong account cannot register a resume reference', () async {
     var touched = false;
     expect(

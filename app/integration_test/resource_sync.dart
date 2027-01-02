@@ -94,6 +94,7 @@ Future<void> _withProjectEnvironment(
       socket.add(
         jsonEncode({
           'type': 'hello',
+          'protocol_version': 1,
           'env_name': name,
           'os': 'linux',
           'hostname': name,

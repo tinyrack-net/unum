@@ -23,6 +23,9 @@ import 'recovery.dart';
 import 'device/features.dart';
 import 'settings.dart';
 
+part 'session/authentication.dart';
+part 'session/sidebar.dart';
+
 /// Where the boot flow stands. The router redirects on it.
 
 enum AppStage { loading, connect, unreachable, setup, login, ready }
@@ -66,8 +69,9 @@ class SettingsExits {
 ///
 /// The router listens to it, so signing in or out moves to the right route
 /// without pages calling each other.
-class AppSession extends ChangeNotifier implements ChatObserver {
+class AppSession extends ChangeNotifier with _Authentication, _Sidebar {
   late final recovery = Recovery(_retry);
+  @override
   late final activity = ActivityStore()
     ..resources.reload = _syncResources
     // HTTP reads started before this snapshot cannot be tied to its version.
@@ -83,43 +87,28 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     ..syncList = refreshConversations
     ..titleFor = (id) => conversations?.where((c) => c.id == id).firstOrNull?.title;
   final settingsExits = SettingsExits();
-  AppSession({SettingsStore? store}) : _callback = oidc.takeCallback(), _store = store ?? SettingsStore() {
+  AppSession({SettingsStore? store}) : _store = store ?? SettingsStore() {
+    _callback = oidc.takeCallback();
     device = DeviceFeatures.create(quit: () => DeviceFeatures.quitApp(device));
     device.flushDrafts = () => _drafts?.flush();
   }
 
   AppSession.demo({SettingsStore? store})
     : _store = store ?? SettingsStore(),
-      device = DeviceFeatures.inert(),
-      _callback = null;
+      device = DeviceFeatures.inert() {
+    _callback = null;
+  }
   bool get isDemo => config?.backend != null;
   VoidCallback? toggleDemo;
   String? initialRoute;
 
+  @override
   final SettingsStore _store;
   bool developer = false;
   final mobilePreview = ValueNotifier(false);
-  String? _accountId;
-  String? get accountId => _accountId;
-  bool get isConnect => config?.connectClient != null;
-  bool get hasSession => config?.token != null || isConnect;
   String? _connectScope;
   String get preferenceScope => _connectScope ?? localScope(config!, accountId: _accountId);
   String get _developerKey => 'developer.$preferenceScope';
-
-  static const _initLimit = Duration(seconds: 10);
-
-  Future<void> _identify(CoreConfig login) async {
-    try {
-      final me = await api.me().timeout(_initLimit);
-      if (identical(config, login)) _accountId = me.id;
-    } on ApiException catch (e) {
-      // Only a missing endpoint warrants legacy authentication. Never infer
-      // a valid login from a public status response or a proxy error.
-      if (e.status != 404) rethrow;
-      if (identical(config, login)) await api.projects();
-    }
-  }
 
   bool _disablingDeveloper = false;
   bool get developerActive => !isConnect && developer && !_disablingDeveloper;
@@ -192,12 +181,15 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   /// This device's features and its connection to the server.
+  @override
   late final DeviceFeatures device;
 
-  AppStage stage = AppStage.loading;
+  @override
   ChatDraftStore? _drafts;
+  @override
   ChatDraftStore get drafts => _drafts ??= ChatDraftStore(api, login: isDemo ? null : config!.token);
   CoreConfig? _config;
+  @override
   CoreConfig? get config => _config;
   set config(CoreConfig? value) {
     if (identical(value, _config)) return;
@@ -206,12 +198,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _replaceConfig(value);
   }
 
-  void _replaceConfig(CoreConfig? value) {
+  void _replaceConfig(CoreConfig? value, {bool preserveLogin = false}) {
     final prior = _config;
     final sameDirectLogin =
         prior?.token != null && prior!.token == value?.token && prior.baseUrl == value?.baseUrl;
-    final cleanup = _detachPush(revoke: !sameDirectLogin);
-    if (!sameDirectLogin && cleanup == null && mobileNotifications && prior?.token?.isNotEmpty == true) {
+    final revoke = !sameDirectLogin && !preserveLogin;
+    final cleanup = _detachPush(revoke: revoke);
+    if (revoke && cleanup == null && mobileNotifications && prior?.token?.isNotEmpty == true) {
       unawaited(MobilePush.clearStored(prior!, account: accountId));
     }
     unawaited(cleanup);
@@ -231,39 +224,21 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _queries?.dispose();
     _queries = null;
     _restoringDiagnostics = null;
-    _environmentNames.clear();
     _accountId = null;
     developer = false;
     if (_api case final api?) evictAttachmentThumbnails(api);
     _api = null;
     activity.connect(null);
     previous?.close();
-    _archiving.clear();
-    _removed.clear();
-    _windows.clear();
-    _folded.clear();
-    _links.clear();
-    _refreshing = null;
-    _retriedSidebar = false;
-    _refreshAgain = false;
-    conversations = null;
-    projects = null;
-    conversationError = null;
-    openSidebarChat = null;
-    _loadingMore.clear();
-    _projectPageToken = null;
-    _projectCursor = null;
-    _projectDepth = 1;
-    _projectLinks.clear();
-    _legacy = false;
-    _checkingConversations = false;
-    _running = null;
+    _resetSidebar();
     _config = value == null || value.token == null
         ? value
         : CoreConfig(baseUrl: value.baseUrl, token: value.token, backend: value.backend, chatObserver: this);
   }
 
+  @override
   SessionQueries? _queries;
+  @override
   SessionQueries get queries =>
       _queries ??= SessionQueries(api, hasBaseline: () => activity.resources.hasBaseline);
 
@@ -293,141 +268,12 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     super.dispose();
   }
 
-  ServerStatus? status;
-  String? error;
-  String? setupTicket;
-  String? confirmation;
-  bool signedOut = false;
-  int _attempt = 0;
-  final Map<String, String>? _callback;
-  bool _handledCallback = false;
-
-  List<ConversationSummary>? conversations;
-  String? conversationError;
-  List<Project>? projects;
-  String? _projectCursor;
-  int _projectDepth = 1;
-  Object? _projectPageToken;
-  final _projectLinks = <String>{};
-  bool get hasMoreProjects => _projectCursor != null;
-  bool get loadingProjects => _projectPageToken != null;
-
-  // Sidebar pagination is independent of the complete editor directory. A
-  // refresh replays only the visible prefix and resolves linked items by ID.
-  Future<({List<Project> items, String? cursor, int depth, Set<String> links})> _directory(
-    SessionQueries q,
-  ) async {
-    final depth = _projectDepth;
-    final items = <String, Project>{};
-    var pages = 0;
-    String? cursor;
-    final seen = <String>{};
-    do {
-      final page = await q.api.projectPage(cursor: cursor);
-      for (final p in page.items) {
-        items[p.id] = p;
-      }
-      cursor = page.nextCursor;
-      if (cursor != null && !seen.add(cursor)) throw const ApiException(500, 'Repeated project cursor');
-      pages++;
-    } while (cursor != null && pages < depth && identical(q, _queries));
-    final links = <String>{};
-    if (cursor != null && identical(q, _queries)) {
-      for (final id in {..._projectLinks, ..._windows.keys.nonNulls, ..._loadingMore.keys.nonNulls}) {
-        if (items.containsKey(id) || !identical(q, _queries)) continue;
-        final p = await q.api.projectById(id);
-        if (p != null) {
-          items[id] = p;
-          links.add(id);
-        }
-      }
-    }
-    return (items: items.values.toList(), cursor: cursor, depth: pages, links: links);
-  }
-
-  void _applyDirectory(({List<Project> items, String? cursor, int depth, Set<String> links}) page) {
-    projects = page.items;
-    _projectCursor = page.cursor;
-    _projectDepth = page.depth;
-    _projectLinks
-      ..clear()
-      ..addAll(page.links);
-    _pruneFolders(page.items);
-    if (page.items.isNotEmpty) unawaited(_refreshEnvironmentNames());
-  }
-
-  Future<void> loadMoreProjects() async {
-    final cursor = _projectCursor;
-    if (cursor == null || loadingProjects) return;
-    final before = projects;
-    final token = _projectPageToken = Object();
-    notifyListeners();
-    try {
-      final page = await api.projectPage(cursor: cursor);
-      if (_projectPageToken != token || before != projects) return;
-      if (page.nextCursor == cursor) throw const ApiException(500, 'Repeated project cursor');
-      final rows = {
-        for (final p in before ?? const <Project>[])
-          if (!_projectLinks.contains(p.id)) p.id: p,
-      };
-      for (final p in page.items) {
-        rows[p.id] = p;
-        _projectLinks.remove(p.id);
-      }
-      for (final p in before ?? const <Project>[]) {
-        if (_projectLinks.contains(p.id)) rows[p.id] = p;
-      }
-      projects = rows.values.toList();
-      _projectDepth++;
-      _projectCursor = page.nextCursor;
-    } finally {
-      if (_projectPageToken == token) {
-        _projectPageToken = null;
-        if (config != null) notifyListeners();
-      }
-    }
-  }
-
-  Future<void> ensureProject(String? id) async {
-    if (id == null || !hasMoreProjects || project(id) != null) return;
-    final current = config;
-    final p = await api.projectById(id);
-    if (current != config || p == null || project(id) != null || !hasMoreProjects) return;
-    _projectLinks.add(id);
-    projects = [...?projects, p];
-    notifyListeners();
-  }
-
-  final _environmentNames = <String, String>{};
-  String environmentName(String id) => _environmentNames[id] ?? id;
-
-  Future<List<EnvInfo>> fetchEnvironments() async {
-    final q = queries;
-    final envs = await q.fetch(Queries.envs);
-    if (identical(q, _queries)) {
-      _environmentNames
-        ..clear()
-        ..addEntries(envs.map((e) => MapEntry(e.name, e.displayName)));
-      notifyListeners();
-    }
-    return envs;
-  }
-
-  Future<void> _refreshEnvironmentNames() async {
-    try {
-      await fetchEnvironments();
-    } catch (_) {
-      // A missing label should never block the chat list. Show the stable ID.
-    }
-  }
-
-  Project? project(String? id) => id == null ? null : projects?.where((p) => p.id == id).firstOrNull;
-
   void checkConnection() {
     if (stage == AppStage.ready && hasSession) recovery.start();
   }
 
   CoreApi? _api;
+  @override
   CoreApi get api {
     final current = config!;
     return _api ??= CoreApi(
@@ -567,13 +413,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     pending?.connectClient?.close();
   }
 
-  static void _requireDirect(CoreConfig c) {
-    final host = Uri.tryParse(CoreConfig.normalize(c.baseUrl))?.host;
-    if (c.connectClient != null || host?.replaceFirst(RegExp(r'\.$'), '') == CoreConfig.connectOrigin.host) {
-      throw ArgumentError('Connect requires a protected session');
-    }
-  }
-
   /// Takes ownership of a fresh protected client. Never expose a candidate to
   /// listeners, local storage or device services before authenticated /me.
   Future<bool> openConnect(
@@ -605,6 +444,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
           (expectedAccount != null && me.id != expectedAccount)) {
         return false;
       }
+      final server = await CoreApi(login).status().timeout(_initLimit);
+      if (!valid()) return false;
       if (beforeCommit != null && (!await beforeCommit() || !valid())) return false;
       final random = Random.secure();
       final scope = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
@@ -615,7 +456,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       // across servers that happen to return the same account ID.
       _connectScope = scope;
       _accountId = me.id;
-      status = null;
+      status = server;
       confirmation = setupTicket = error = null;
       signedOut = false;
       mobilePreview.value = false;
@@ -623,7 +464,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       _set(AppStage.ready);
       if (!identical(config, login)) return false;
       _attachPush(binding: pushBinding);
-      unawaited(_connectStatus(login));
       unawaited(refreshConversations());
       return true;
     } catch (_) {
@@ -658,6 +498,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         expectedAccount.trim().isNotEmpty &&
         accountId == expectedAccount;
     var verified = false;
+    late final ServerStatus server;
     try {
       if (!valid()) return false;
       cancelConnect();
@@ -669,6 +510,8 @@ class AppSession extends ChangeNotifier implements ChatObserver {
           !identical(_pendingConnect, next)) {
         return false;
       }
+      server = await CoreApi(next).status().timeout(_initLimit);
+      if (!valid() || !identical(_pendingConnect, next)) return false;
       verified = true;
     } catch (_) {
       return false;
@@ -681,17 +524,13 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     // picker state. Only resume live reads; never replay the failed operation.
     _attempt++;
     _config = next;
+    status = server;
     if (_api case final api?) evictAttachmentThumbnails(api);
     _api = null;
     _queries?.dispose();
     _queries = null;
-    _refreshing = null;
-    _refreshAgain = false;
-    _retriedSidebar = false;
-    _loadingMore.clear();
-    _projectPageToken = null;
-    _archiving.clear();
-    error = conversationError = null;
+    _detachSidebar();
+    error = null;
     activity.connect(api);
     previous.connectClient!.close();
     recovery.reset();
@@ -699,24 +538,23 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     activity.networkChange.value++;
     if (!identical(config, next)) return false;
     unawaited(linkNotifications.value?.refresh());
-    unawaited(_connectStatus(next));
     unawaited(refreshConversations());
     notifyListeners();
     return identical(config, next);
   }
 
-  // Informational only. A metadata outage is neither a rejected login nor a
-  // reason to abandon a newly verified route. Ignore a superseded transport.
-  Future<void> _connectStatus(CoreConfig current) async {
-    try {
-      final info = await CoreApi(current).status();
-      if (!_disposed && identical(config, current) && stage == AppStage.ready) {
-        status = info;
-        notifyListeners();
-      }
-    } on Exception {
-      // Another verified connection will fetch fresh metadata.
-    }
+  // signedOut detaches synchronously, but its processes can still be exiting.
+  // A new direct login must join that drain, even after a caller times out.
+  Future<void>? _stoppingSharing;
+  Future<void> _stopSharing({bool detached = false}) {
+    final computer = device.computer;
+    if (computer == null) return Future.value();
+    if (_stoppingSharing case final pending?) return pending;
+    final stop = computer.signedOut();
+    // A detached owner has already invalidated its epoch. A late error is
+    // not a connection failure for a subsequent login joining the drain.
+    final drain = detached ? stop.catchError((Object _) {}) : stop;
+    return _stoppingSharing = drain.whenComplete(() => _stoppingSharing = null);
   }
 
   Future<void> open(CoreConfig c, {ServerStatus? verified}) async {
@@ -726,7 +564,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (!retrying) recovery.reset();
     final opening = ++_attempt;
     try {
-      await device.computer?.signedOut().timeout(_initLimit);
+      await _stopSharing().timeout(_initLimit);
       if (opening != _attempt) return;
       confirmation = null;
       setupTicket = null;
@@ -785,6 +623,27 @@ class AppSession extends ChangeNotifier implements ChatObserver {
   }
 
   void _unreachable(ApiException failure) {
+    if (failure.code == 'protocol_mismatch') {
+      // Incompatibility is neither logout nor a transient outage. Release
+      // every live owner without revoking the saved login or pairing.
+      _attempt++;
+      device.link.onOffline = null;
+      stage = AppStage.connect;
+      cancelConnect();
+      clearProtectedSession = null;
+      _replaceConfig(null, preserveLogin: true);
+      recovery.reset(clearSockets: true);
+      status = null;
+      confirmation = setupTicket = null;
+      _handledCallback = true;
+      mobilePreview.value = false;
+      error = failure.message;
+      // No asynchronous stage change: a fresh QR may already be active
+      // when process cleanup completes or fails.
+      unawaited(_stopSharing(detached: true));
+      _set(AppStage.connect);
+      return;
+    }
     error = failure.status == 0 ? currentMessages.authConnectionFailed : 'HTTP ${failure.status}';
     _set(AppStage.unreachable);
     recovery.start(immediate: true);
@@ -812,14 +671,15 @@ class AppSession extends ChangeNotifier implements ChatObserver {
           await _endSession(c, expired: true);
           return true;
         }
-      } else {
-        final server = await probe.status();
-        if (attempt != _attempt || !identical(c, config)) return true;
+      }
+      final server = await probe.status();
+      if (attempt != _attempt || !identical(c, config)) return true;
+      if (c.connectClient == null) {
         await probe.projectPage();
         if (attempt != _attempt || !identical(c, config)) return true;
-        status = server;
         if (recovery.showNotice) unawaited(linkNotifications.value?.refresh());
       }
+      status = server;
       error = null;
       // A failed sidebar retry must not recursively start a new probe, or
       // keep a recovered chat blocked while pages finish loading.
@@ -834,6 +694,10 @@ class AppSession extends ChangeNotifier implements ChatObserver {
         await _endSession(c, expired: true);
         return true;
       }
+      if (e.code == 'protocol_mismatch') {
+        _unreachable(e);
+        return true;
+      }
       error = e.status == 0 ? currentMessages.authConnectionFailed : 'HTTP ${e.status}';
       return !e.connectionFailure;
     } catch (_) {
@@ -841,100 +705,11 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     }
   }
 
-  bool _retriedSidebar = false;
-
   Future<void> _loggedOut() async {
     final attempt = _attempt;
     await _forgetDeveloper();
     if (attempt != _attempt) return;
     if ((status!.oidcOnly || status!.oidcSetup) && !signedOut) return signInOidc();
-    _set(AppStage.login);
-  }
-
-  Future<void> signInOidc({Map<String, String>? proof}) async {
-    if (isConnect) return;
-    final attempt = ++_attempt;
-    final client = api;
-    final retry = error != null;
-    signedOut = false;
-    confirmation = null;
-    error = null;
-    _set(AppStage.loading);
-    try {
-      if (proof == null) {
-        final random = Random.secure();
-        final verifier = base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
-        final start = await client
-            .oidc('start', {
-              'challenge': sha256.convert(utf8.encode(verifier)).toString(),
-              'native': !kIsWeb,
-              'device_name': defaultDeviceName(),
-              'select_account': retry,
-            })
-            .timeout(_initLimit);
-        if (attempt != _attempt) return;
-        proof = {'transaction_id': start['transaction_id'] as String, 'verifier': verifier};
-        final url = start['authorization_url'] as String;
-        if (kIsWeb) {
-          oidc.redirect(url, proof);
-          return;
-        }
-        final uri = Uri.parse(url);
-        if (!['http', 'https'].contains(uri.scheme) ||
-            !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          throw ApiException(0, currentMessages.authBrowserFailed);
-        }
-        if (attempt != _attempt) return;
-        confirmation = start['confirmation'] as String;
-        _set(AppStage.login);
-      }
-      if (!proof.containsKey('verifier')) throw ApiException(403, currentMessages.authExpired);
-      var failures = 0;
-      while (attempt == _attempt) {
-        final Map<String, dynamic> result;
-        try {
-          final exchange = client.oidc('exchange', proof);
-          result = await exchange.timeout(_initLimit);
-          failures = 0;
-        } on ApiException catch (e) {
-          // Switching to the browser can interrupt a native connection.
-          if (kIsWeb || e.status != 0 || ++failures > 2) rethrow;
-          await Future<void>.delayed(const Duration(seconds: 1));
-          continue;
-        }
-        if (attempt != _attempt) return;
-        switch (result['status']) {
-          case 'pending':
-            await Future<void>.delayed(const Duration(seconds: 1));
-          case 'setup':
-            setupTicket = result['setup_ticket'] as String;
-            confirmation = null;
-            return _set(AppStage.setup);
-          case 'signed_in':
-            return await signedIn(result['token'] as String);
-          default:
-            throw ApiException(0, currentMessages.authInvalidResponse);
-        }
-      }
-    } catch (e) {
-      if (attempt != _attempt) return;
-      confirmation = null;
-      error = e is ApiException ? e.message : currentMessages.authFailed;
-      _set(AppStage.login);
-    } finally {
-      if (attempt != _attempt && proof != null && !kIsWeb) {
-        try {
-          await client.oidc('cancel', proof).timeout(_initLimit);
-        } catch (_) {}
-      }
-    }
-  }
-
-  void cancelOidc() {
-    if (isConnect) return;
-    _attempt++;
-    confirmation = null;
-    signedOut = true;
     _set(AppStage.login);
   }
 
@@ -953,16 +728,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     if (valid()) await open(c, verified: verified);
   }
 
-  // SharedPreferences updates several keys asynchronously. Keep writes in
-  // order even if an earlier caller timed out or signed out mid-save.
-  Future<void> _writes = Future.value();
-  Future<void> _persist(CoreConfig? next) {
-    if (next != null) _requireDirect(next);
-    final write = _writes.then((_) => next == null ? _store.clear() : _store.save(next));
-    _writes = write.catchError((Object _) {});
-    return write.timeout(_initLimit);
-  }
-
+  @override
   Future<void> signedIn(String token) async {
     if (isConnect) return;
     final attempt = ++_attempt;
@@ -1012,6 +778,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   // A proxy can also return 401. Recheck the current session, never clear
   // credentials based on a page's possibly stale request.
+  @override
   Future<void> unauthorized() async => checkConnection();
 
   Future<void> _endSession(CoreConfig c, {required bool expired}) async {
@@ -1056,11 +823,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     _handledCallback = true;
     error = expired ? currentMessages.errorExpired : null;
     try {
-      await Future.wait([
-        _persist(next),
-        forgetting,
-        if (device.computer != null) device.computer!.signedOut(),
-      ]).timeout(_initLimit);
+      await Future.wait([_persist(next), forgetting, _stopSharing()]).timeout(_initLimit);
     } catch (_) {
       if (ending == _attempt) _unreachable(ApiException(0, currentMessages.authConnectionFailed));
       return;
@@ -1090,7 +853,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
       device.link.onOffline = null;
       _set(AppStage.loading);
       recovery.reset();
-      await device.computer?.signedOut();
+      await _stopSharing();
       if (changing != _attempt) return;
       await _persist(null);
       if (changing != _attempt) return;
@@ -1103,555 +866,6 @@ class AppSession extends ChangeNotifier implements ChatObserver {
 
   bool get canChangeServer => webOrigin() == null;
 
-  final _archiving = <String>{};
-  // Scheduled runs can be opened but are never in the sidebar. Only evict
-  // chats that actually disappeared, not every route absent from the list.
-  final _removed = <String>{};
-  bool conversationRemoved(String id) => _removed.contains(id);
-  bool _checkingConversations = false;
-  bool get busyForUpdate =>
-      stage == AppStage.loading ||
-      _running != null ||
-      _archiving.isNotEmpty ||
-      ((stage == AppStage.ready || device.computer?.enabled == true) && !activity.hasSnapshot) ||
-      activity.all.any((a) => a.state == 'running' || a.state == 'waiting');
-
-  String? _running;
-
-  bool archiveBusy(String id) =>
-      _running == id || _archiving.contains(id) || const {'running', 'waiting'}.contains(activity[id]?.state);
-
-  @override
-  void runningChanged(String? id) {
-    if (_running == id || config == null) return;
-    _running = id;
-    notifyListeners();
-  }
-
-  @override
-  String? sendError(String id) {
-    if (_removed.contains(id)) return currentMessages.errorConversation;
-    if (_checkingConversations || _archiving.contains(id)) return currentMessages.commonTryAgain;
-    return null;
-  }
-
-  @override
-  void conversationsChanged() {
-    if (!hasSession) return;
-    _checkingConversations = true;
-    queries.invalidate([Queries.projects, Queries.conversations]);
-    unawaited(refreshConversations());
-  }
-
-  // Never join a request that may predate the watermark. A local mutation
-  // or another sidebar refresh supersedes the read; ResourceSync will retry it.
-  int _localChanges = 0;
-  int _conversationRevision = 0;
-  Future<bool> _syncResources(bool foldersChanged, bool chatsChanged, bool Function() current) async {
-    if (_refreshing != null || !hasSession) return false;
-    final q = queries;
-    final before = _localChanges;
-    final revision = _conversationRevision;
-    final beforeRows = conversations;
-    final beforeProjects = projects;
-    final open = openSidebarChat;
-    bool valid() =>
-        current() &&
-        identical(_queries, q) &&
-        before == _localChanges &&
-        revision == _conversationRevision &&
-        beforeRows == conversations &&
-        beforeProjects == projects &&
-        open == openSidebarChat;
-    try {
-      final directory = foldersChanged ? await _directory(q) : null;
-      final folders = directory?.items;
-      if (!valid()) return false;
-      final rows = chatsChanged ? await _readConversations(q, folders ?? projects ?? const []) : null;
-      if (!valid()) return false;
-      if (directory != null) {
-        _applyDirectory(directory);
-      }
-      if (rows != null) {
-        _applyConversations(rows);
-        conversationError = null;
-      }
-      notifyListeners();
-      return true;
-    } on ApiException catch (e) {
-      if (valid() && e.unauthorized) await unauthorized();
-      return false;
-    } catch (_) {
-      if (valid()) rethrow;
-      return false;
-    }
-  }
-
-  // A null scope is the global list, not the union of projects.
-  final _windows = <String?, _Window>{};
-  final _loadingMore = <String?, Object>{};
-  bool _legacy = false;
-  bool hasMoreConversations(String? project) => _windows[project]?.cursor != null;
-  bool loadingMoreConversations(String? project) => _loadingMore.containsKey(project);
-  String? openSidebarChat;
-  // Direct links sit after the ordered pages until their page is loaded.
-  final _links = <String>{};
-
-  Future<int> freshProjectCount(String id) async {
-    if (_legacy || isDemo) return (await api.conversations()).where((c) => c.project == id).length;
-    return api.projectConversationCount(id);
-  }
-
-  // Folded scopes don't participate in feed refreshes. Bound both the number
-  // of empty folders and the total retained depth (50 rows per page).
-  final _folded = <String, ({_Window window, List<ConversationSummary> rows})>{};
-  static const _pageBudget = 32;
-
-  void _pruneFolders(List<Project> folders) {
-    final ids = folders.map((p) => p.id).toSet();
-    _folded.removeWhere((id, _) => !ids.contains(id));
-    _loadingMore.removeWhere((id, _) => id != null && !ids.contains(id));
-  }
-
-  Future<void> expandProject(String id) async {
-    if (!_windows.containsKey(null) || _windows.containsKey(id)) return;
-    final cached = _folded.remove(id);
-    if (cached == null) return _loadPage(id);
-    _windows[id] = cached.window;
-    // Prefer current direct links and socket creations over old summaries.
-    final current = {for (final c in conversations!) c.id: c};
-    final restored = <String, ConversationSummary>{
-      for (final c in cached.rows)
-        if (!_removed.contains(c.id)) c.id: current[c.id] ?? c,
-    };
-    _links.removeAll(restored.keys);
-    conversations = [
-      for (final c in current.values)
-        if (!restored.containsKey(c.id) && !_links.contains(c.id)) c,
-      ...restored.values,
-      for (final c in current.values)
-        if (_links.contains(c.id)) c,
-    ];
-    await _loadPage(id, replay: true);
-  }
-
-  void collapseProject(String id) {
-    final pending = _loadingMore.remove(id);
-    final window = _windows.remove(id);
-    if (window == null) {
-      // Invalidate any concurrent feed read that included this pending scope.
-      if (pending != null) _conversationRevision++;
-      return;
-    }
-    if (window.depth <= _pageBudget) {
-      final rows = conversations!.where((c) => c.project == id && !_links.contains(c.id)).toList();
-      _folded[id] = (window: window, rows: rows);
-      int cost() =>
-          _folded.values.fold(0, (n, entry) => n + max(entry.window.depth, (entry.rows.length + 49) ~/ 50));
-      while (cost() > _pageBudget) {
-        _folded.remove(_folded.keys.first);
-      }
-    }
-    conversations = conversations!.where((c) {
-      if (c.project != id) return true;
-      final keep = c.id == openSidebarChat || activity[c.id] != null;
-      if (keep) {
-        _links.add(c.id);
-      } else {
-        _links.remove(c.id);
-      }
-      return keep;
-    }).toList();
-    notifyListeners();
-  }
-
-  Future<_SidebarData> _readConversations(SessionQueries q, List<Project> folders) async {
-    Future<_SidebarData> legacy() async =>
-        (rows: await q.fresh(Queries.conversations), windows: const <String?, _Window>{}, link: null);
-    if (_legacy) return legacy();
-    final current = config;
-    final ConversationPage global;
-    try {
-      global = await q.api.conversationPage();
-    } on ApiException catch (e) {
-      if (e.status != 404) rethrow;
-      return legacy();
-    }
-    final windows = <String?, _Window>{};
-    final rows = <String, ConversationSummary>{};
-    if (global.main case final main?) rows[main.id] = main;
-    // Include pending first pages so a watermark cannot skip an opening folder.
-    // Replay loaded depth from fresh cursors,
-    // with at most four requests in flight regardless of the number of folders.
-    final scopes = <String?>[
-      null,
-      for (final p in folders)
-        if (_windows.containsKey(p.id) || _loadingMore.containsKey(p.id)) p.id,
-    ].iterator;
-    Future<void> worker() async {
-      while (identical(current, config) && scopes.moveNext()) {
-        final scope = scopes.current;
-        final depth = _windows[scope]?.depth ?? 1;
-        windows[scope] = await _readWindow(
-          q.api,
-          scope,
-          depth,
-          rows,
-          () => identical(current, config),
-          first: scope == null ? global : null,
-        );
-      }
-    }
-
-    await Future.wait(List.generate(4, (_) => worker()));
-    // Unmapped activity has a header indicator. Only revalidate the open chat,
-    // not every unread chat or row displaced by a change in ordering.
-    final open = openSidebarChat;
-    if (open != null &&
-        !rows.containsKey(open) &&
-        identical(current, config) &&
-        conversations?.any((c) => c.id == open) == true) {
-      final item = await q.api.conversationSummary(open);
-      if (item != null) rows[open] = item;
-      return (rows: rows.values.toList(), windows: windows, link: open);
-    }
-    return (rows: rows.values.toList(), windows: windows, link: null);
-  }
-
-  Future<_Window> _readWindow(
-    CoreApi client,
-    String? project,
-    int depth,
-    Map<String, ConversationSummary> rows,
-    bool Function() current, {
-    ConversationPage? first,
-    String? cursor,
-  }) async {
-    var page = first ?? await client.conversationPage(project: project, cursor: cursor);
-    for (var n = 1; ; n++) {
-      for (final c in page.items) {
-        rows[c.id] = c;
-      }
-      if (n >= depth || page.nextCursor == null || !current()) return (cursor: page.nextCursor, depth: n);
-      page = await client.conversationPage(project: project, cursor: page.nextCursor);
-    }
-  }
-
-  void _applyConversations(_SidebarData data) {
-    _legacy = data.windows.isEmpty;
-    // Even identical cursors may represent a different server snapshot.
-    _loadingMore.removeWhere((scope, _) => _legacy || data.windows.containsKey(scope));
-    if (_legacy) _folded.clear();
-    _windows
-      ..clear()
-      ..addAll(data.windows);
-    _links.clear();
-    // Absence proves removal only for complete lists or a checked direct link.
-    for (final c in conversations ?? const <ConversationSummary>[]) {
-      if (_legacy ||
-          c.id == data.link ||
-          (_windows.containsKey(c.project) && !hasMoreConversations(c.project))) {
-        _removed.add(c.id);
-      }
-    }
-    _removed.removeAll(data.rows.map((c) => c.id));
-    if (data.link case final id? when !_removed.contains(id)) _links.add(id);
-    conversations = data.rows;
-  }
-
-  Future<void> loadMoreConversations(String? project) async {
-    if (hasMoreConversations(project)) await _loadPage(project);
-  }
-
-  Future<void> _loadPage(String? project, {bool replay = false}) async {
-    if (_loadingMore.containsKey(project)) return;
-    final request = _loadingMore[project] = Object();
-    final window = _windows[project];
-    // A server page can prove an earlier removal was restored, but must not
-    // undo a local deletion that completed while the request was in flight.
-    final removedBefore = _removed.toSet();
-    bool current() => _loadingMore[project] == request && _windows[project] == window;
-    final changes = _localChanges;
-    if (replay) {
-      // Auto-expansion can run during widget build.
-      await Future<void>.value();
-      if (!current()) return;
-    }
-    if (window != null) notifyListeners();
-    try {
-      final items = <String, ConversationSummary>{};
-      final loaded = await _readWindow(
-        api,
-        project,
-        replay ? window!.depth : 1,
-        items,
-        current,
-        cursor: replay ? null : window?.cursor,
-      );
-      if (!current()) return;
-      if (replay) {
-        if (changes != _localChanges) {
-          unawaited(refreshConversations());
-          return;
-        }
-        for (final c in conversations!) {
-          if (c.project != project || items.containsKey(c.id)) continue;
-          if (loaded.cursor == null) {
-            _removed.add(c.id);
-            _links.remove(c.id);
-          } else if (c.id == openSidebarChat || activity[c.id] != null) {
-            _links.add(c.id);
-          }
-        }
-      }
-      final rows = {
-        for (final c in conversations!)
-          if (!_links.contains(c.id) && (!replay || c.project != project)) c.id: c,
-      };
-      for (final c in items.values) {
-        if (removedBefore.contains(c.id)) _removed.remove(c.id);
-        if (_removed.contains(c.id)) continue;
-        _links.remove(c.id);
-        rows[c.id] = c;
-      }
-      conversations = [
-        ...rows.values,
-        for (final c in conversations!)
-          if (_links.contains(c.id)) c,
-      ];
-      _windows[project] = replay ? loaded : (cursor: loaded.cursor, depth: (window?.depth ?? 0) + 1);
-    } on ApiException catch (e) {
-      if (_loadingMore[project] != request) return;
-      if (e.unauthorized) {
-        await unauthorized();
-      } else if (!replay) {
-        rethrow;
-      }
-    } finally {
-      if (_loadingMore[project] == request) {
-        _loadingMore.remove(project);
-        notifyListeners();
-      }
-    }
-  }
-
-  /// Missing from a page is not evidence of archive. Scheduled runs can
-  /// also return 404 here, so this lookup alone never marks an ID removed.
-  Future<bool> ensureConversation(String id) async {
-    if (conversations?.any((c) => c.id == id) == true) return true;
-    final current = config;
-    if (_legacy) {
-      // Deep links can start during widget build. Defer the refresh notification.
-      await Future<void>.value();
-      if (!identical(config, current)) return false;
-      await refreshConversations();
-      if (conversationError case final message?) throw ApiException(0, message);
-      return conversations?.any((c) => c.id == id) == true;
-    }
-    final wasRemoved = _removed.contains(id);
-    final item = await api.conversationSummary(id);
-    if (!identical(current, config) || item == null || (!wasRemoved && _removed.contains(id))) return false;
-    if (conversations?.any((c) => c.id == id) != true) {
-      _removed.remove(id);
-      final stale = _links.where((key) => key != openSidebarChat && activity[key] == null).toSet();
-      _links
-        ..removeAll(stale)
-        ..add(id);
-      conversations = [...?conversations?.where((c) => !stale.contains(c.id)), item];
-      notifyListeners();
-    }
-    return true;
-  }
-
-  void _removeConversation(String id) {
-    _removed.add(id);
-    _links.remove(id);
-    final row = conversations?.where((c) => c.id == id).firstOrNull;
-    if (row == null) return;
-    if (_windows.containsKey(row.project)) _loadingMore.remove(row.project);
-    conversations = conversations!.where((c) => c.id != id).toList();
-  }
-
-  Future<void>? _refreshing;
-  bool _refreshAgain = false;
-
-  // Activity bursts share one worker pool and at most one trailing refresh.
-  Future<void> refreshConversations() {
-    if (_refreshing != null) {
-      _refreshAgain = true;
-      return _refreshing!;
-    }
-    final current = config;
-    return _refreshing = Future.microtask(() async {
-      try {
-        while (identical(current, config)) {
-          _refreshAgain = false;
-          await _refreshOnce();
-          if (!_refreshAgain) break;
-        }
-      } finally {
-        if (identical(current, config)) _refreshing = null;
-      }
-    });
-  }
-
-  Future<void> _refreshOnce() async {
-    final current = config;
-    if (!hasSession) return;
-    _conversationRevision++;
-    conversationError = null;
-    notifyListeners();
-    try {
-      final q = queries;
-      final beforeProjects = projects;
-      final changes = _localChanges;
-      final directory = await _directory(q);
-      final folders = directory.items;
-      if (!identical(current, config)) return;
-      final before = conversations;
-      final revision = _conversationRevision;
-      final open = openSidebarChat;
-      final rows = await _readConversations(q, folders);
-      if (!identical(current, config)) return;
-      // A socket creation, deep link or load-more completed during this read.
-      // Never classify those newer rows as removed from an older response.
-      if (changes != _localChanges ||
-          revision != _conversationRevision ||
-          before != conversations ||
-          beforeProjects != projects ||
-          open != openSidebarChat) {
-        _refreshAgain = true;
-        return;
-      }
-      _applyDirectory(directory);
-      _checkingConversations = false;
-      _retriedSidebar = false;
-      _applyConversations(rows);
-      notifyListeners();
-    } catch (e) {
-      if (!identical(current, config)) return;
-      _checkingConversations = false;
-      conversationError = e is ApiException ? e.message : currentMessages.coreTheServerDidNotAnswerLikeAn;
-      notifyListeners();
-      if (e is ApiException && e.unauthorized && identical(current, config)) await unauthorized();
-    }
-  }
-
-  /// Adds a conversation created by the chat socket without a round trip.
-  void addConversation(ConversationSummary c) {
-    _localChanges++;
-    _links.remove(c.id);
-    _removed.remove(c.id);
-    queries.invalidate([Queries.conversations]);
-    conversations = [c, ...?conversations?.where((x) => x.id != c.id)];
-    notifyListeners();
-  }
-
-  /// Moves a conversation to the top after a new message.
-  void touchConversation(String id) {
-    _localChanges++;
-    queries.invalidate([
-      Queries.conversations,
-      Queries.capsules,
-      Queries.fileTimeline,
-      Queries.skills,
-      Queries.notes,
-      Queries.schedules,
-      Queries.secrets,
-    ]);
-    final list = conversations;
-    if (list == null) return;
-    final i = list.indexWhere((c) => c.id == id);
-    if (i <= 0) return;
-    _links.remove(id);
-    conversations = [list[i], ...list.where((c) => c.id != id)];
-    notifyListeners();
-  }
-
-  Future<Project> createProject({
-    required String name,
-    required String env,
-    required String path,
-    bool createFolder = false,
-  }) async {
-    final current = config;
-    final p = await api.createProject(name: name, env: env, path: path, createFolder: createFolder);
-    if (!identical(current, config)) return p;
-    _localChanges++;
-    if (hasMoreProjects) _projectLinks.add(p.id);
-    projects = [...?projects?.where((x) => x.id != p.id), p]
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    notifyListeners();
-    return p;
-  }
-
-  Future<void> renameProject(String id, String name) async {
-    final current = config;
-    final p = await api.renameProject(id, name);
-    if (!identical(current, config)) return;
-    _localChanges++;
-    projects = [for (final x in projects ?? <Project>[]) x.id == id ? p : x];
-    notifyListeners();
-  }
-
-  /// Deletes the project and its conversations (not the folder's files).
-  Future<void> deleteProject(String id) async {
-    final store = drafts;
-    await api.deleteProject(id);
-    if (!identical(store, _drafts)) return;
-    _localChanges++;
-    store.delete(null, id);
-    for (final c in conversations ?? <ConversationSummary>[]) {
-      if (c.project == id) {
-        _links.remove(c.id);
-        _removed.add(c.id);
-        store.delete(c.id, null);
-      }
-    }
-    _projectLinks.remove(id);
-    _folded.remove(id);
-    _windows.remove(id);
-    _loadingMore.remove(id);
-    projects = projects?.where((p) => p.id != id).toList();
-    conversations = conversations?.where((c) => c.project != id).toList();
-    notifyListeners();
-  }
-
-  Future<void> archiveConversation(String id) async {
-    final current = config;
-    if (!_archiving.add(id)) return;
-    notifyListeners();
-    try {
-      await api.archiveConversation(id);
-      if (!identical(current, config)) return;
-      _localChanges++;
-      _removeConversation(id);
-    } finally {
-      if (identical(current, config)) {
-        _archiving.remove(id);
-        notifyListeners();
-      }
-    }
-  }
-
-  Future<void> restoreConversation(String id) async {
-    final current = config;
-    await api.restoreConversation(id);
-    if (!identical(current, config)) return;
-    _removed.remove(id);
-    await refreshConversations();
-  }
-
-  Future<void> deleteConversation(String id) async {
-    final store = drafts;
-    await api.deleteConversation(id);
-    if (!identical(store, _drafts)) return;
-    _localChanges++;
-    _removeConversation(id);
-    store.delete(id, null);
-    notifyListeners();
-  }
-
   /// Bumped when MCP servers change outside Settings (e.g. connected from a
   /// chat card), so an open Settings page reloads.
   int mcpVersion = 0;
@@ -1662,6 +876,7 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     notifyListeners();
   }
 
+  @override
   void _set(AppStage s) {
     stage = s;
     // The device connection follows the signed-in session.
@@ -1671,6 +886,3 @@ class AppSession extends ChangeNotifier implements ChatObserver {
     notifyListeners();
   }
 }
-
-typedef _Window = ({String? cursor, int depth});
-typedef _SidebarData = ({List<ConversationSummary> rows, Map<String?, _Window> windows, String? link});

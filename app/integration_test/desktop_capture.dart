@@ -25,7 +25,7 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token) asyn
   await switchCapture(true);
   const prefix = 'capture';
   final out = Platform.environment['OUT'];
-  if (Platform.isLinux && Platform.environment['UNUM_TEST_POD_XVFB'] == '1' && out != null) {
+  if (Platform.isLinux && Platform.environment['UNUM_TEST_CAPSULE_XVFB'] == '1' && out != null) {
     await Process.run('ffmpeg', [
       '-loglevel',
       'error',
@@ -61,7 +61,7 @@ Future<void> checkDesktopCapture(WidgetTester t, String base, String token) asyn
       'name': 'capsule_capture',
       'arguments': {
         'files': {
-          'server.js': '''export default {async fetch(r,e){if(r.method==='POST') await e.storage.set('n',1);return Response.json({n:await e.storage.get('n')??0})}}''',
+          'server.js': '''export default {async fetch(r,e){if('storage' in e || 'kv' in e || 'db' in e) throw Error('unexpected storage');return Response.json({n:r.method==='POST'?1:0})}}''',
           'public/app.html': '<main><small>UNUM &nbsp; / &nbsp; DAILY</small><h1>오늘의 목표</h1><p>산책 30분</p><p>책 20쪽 읽기</p><button id="add">완료하기</button><h2 id="result"></h2></main>',
           'public/app.css': 'body{background:#131926;color:#fafafa;font:18px system-ui;margin:0}main{max-width:540px;margin:8vh auto;padding:24px}small,h2{color:#b2aaff}p,button{padding:20px;border-radius:16px;background:#242c42}button{background:#6956da;color:white;font:inherit;border:none;width:100%}',
           'public/app.js': '''const label=document.querySelector('#result');async function refresh(method){const r=await fetch('/api/goal',{method});label.textContent=(await r.json()).n+' / 2 완료'}if(self!==top && self.origin==='null'){refresh('GET');document.querySelector('#add').onclick=()=>refresh('POST')}''',

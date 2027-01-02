@@ -84,16 +84,16 @@ class _CapsuleGrid extends StatelessWidget {
     required this.open,
   });
   final bool listView;
-  final List<PodSummary>? items;
-  final Widget Function(PodSummary) options;
-  final ValueChanged<PodSummary>? open;
-  VoidCallback? _activate(BuildContext context, PodSummary item) {
+  final List<CapsuleSummary>? items;
+  final Widget Function(CapsuleSummary) options;
+  final ValueChanged<CapsuleSummary>? open;
+  VoidCallback? _activate(BuildContext context, CapsuleSummary item) {
     if (open == null) return null;
     if (!item.hasView || !item.runAllowed) return () => context.go(Routes.capsule(item.id));
     return () => open!(item);
   }
 
-  String? _status(BuildContext context, PodSummary item) {
+  String? _status(BuildContext context, CapsuleSummary item) {
     final l = context.l10n;
     if (!item.runAllowed) return l.statusBlocked;
     if (!item.hasView) return null;
@@ -101,7 +101,7 @@ class _CapsuleGrid extends StatelessWidget {
     return null;
   }
 
-  TRNavigationRow _row(BuildContext context, PodSummary? item) {
+  TRNavigationRow _row(BuildContext context, CapsuleSummary? item) {
     if (item == null) {
       return TRNavigationRow(
         disclosure: false,

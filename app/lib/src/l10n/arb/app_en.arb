@@ -31,7 +31,6 @@
   "connectAdminRemoteStop": "Relayed connections will close and unused login codes will expire. Mobile notification settings won’t change.",
   "connectAdminMobileStop": "Stop mobile notifications from this server. Desktop notifications and remote access won’t change.",
   "connectAdminStop": "Turn off",
-  "connectAdminUpgrade": "Update the server to manage external services.",
   "alertMobilePermission": "Allow Unum notifications in your device settings, then turn this on again.",
   "alertStatusFailed": "Couldn’t check notification settings.",
   "alertResetDescription": "This turns off notifications on this device. Turn them on again to resume.",
@@ -1649,6 +1648,7 @@
       }
     }
   },
+  "coreProtocolMismatch": "The app and server use different protocol versions. Update to compatible versions.",
   "coreTheServerDidNotAnswerLikeAn": "The server did not answer like a Unum server",
   "errorUnknownItem": "unknown item {type}",
   "@errorUnknownItem": {
@@ -1955,8 +1955,6 @@
   "@mcpFoundTools": {"placeholders": {"count": {"type": "num"}}},
   "mcpInternet": "Internet",
   "mcpInternetHint": "A service with a web address (https://…). Unum connects to it from the server.",
-  "mcpLegacyHint": "{env} runs an older Unum. Update it to change these settings here.",
-  "@mcpLegacyHint": {"placeholders": {"env": {"type": "String"}}},
   "mcpLocalLink": "MCP services on this computer",
   "mcpLocalLinkHint": "Add and manage them in Settings → MCP.",
   "mcpArgumentNumber": "Argument {number}",
@@ -2034,7 +2032,6 @@
   "mcpReplaceToken": "Replace token",
   "mcpCheck": "Check connection",
   "mcpCheckHint": "Connects once and reloads the tools, even when the service is off.",
-  "mcpCheckNeedsUpdate": "Update Unum on this environment to check services that are off.",
   "mcpEnterToken": "Enter token",
   "mcpToolsHeading": "Tools ({count})",
   "@mcpToolsHeading": {

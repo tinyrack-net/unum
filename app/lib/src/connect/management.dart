@@ -90,24 +90,20 @@ final class ConnectServiceSettings {
   final int revision;
   final bool enabled;
   final bool remote, mobile, pushSupported;
-  final bool legacy;
 
   ConnectServiceSettings.fromJson(Map<String, dynamic> json)
     : state = ConnectServiceState.values.byName(json['state'] as String),
       origin = json['origin'] as String?,
       defaultOrigin = json['default_origin'] as String?,
       revision = json['revision'] as int,
-      legacy =
-          !json.containsKey('remote_access_enabled') && !json.containsKey('mobile_notifications_enabled'),
       remote = (json['remote_access_enabled'] ?? false) as bool,
       mobile = (json['mobile_notifications_enabled'] ?? false) as bool,
       pushSupported = (json['push_supported'] ?? false) as bool,
       enabled = json['enabled'] as bool {
     final value = origin;
-    if ((!legacy &&
-            (json['remote_access_enabled'] is! bool ||
-                json['mobile_notifications_enabled'] is! bool ||
-                enabled != (remote || mobile))) ||
+    if (json['remote_access_enabled'] is! bool ||
+        json['mobile_notifications_enabled'] is! bool ||
+        enabled != (remote || mobile) ||
         !json.containsKey('origin') ||
         revision < 0 ||
         (state == ConnectServiceState.disabled && enabled) ||
@@ -131,10 +127,7 @@ final class ConnectServiceSettings {
   }
 
   bool get editable =>
-      !legacy &&
-      origin != null &&
-      state != ConnectServiceState.managed &&
-      state != ConnectServiceState.unavailable;
+      origin != null && state != ConnectServiceState.managed && state != ConnectServiceState.unavailable;
 
   /// One confirmation covers exactly one service. Never infer consent for the other.
   Map<String, dynamic> change({required bool remote, required bool mobile}) {

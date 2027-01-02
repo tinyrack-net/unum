@@ -415,11 +415,6 @@ List<GoRoute> _libraryRoutes(AppSession session) => [
   ),
 ];
 
-List<GoRoute> _legacyCapsules(String prefix) => [
-  GoRoute(path: '${prefix}capsules', redirect: (_, _) => Routes.capsules),
-  GoRoute(path: '${prefix}capsules/:id', redirect: (_, s) => Routes.capsuleManage(s.pathParameters['id']!)),
-];
-
 GoRoute _agentEditor(AppSession session) => _detail(
   session,
   ':id',
@@ -455,14 +450,6 @@ GoRoute _categoryRoute(
   String prefix = '',
   bool linked = false,
 }) {
-  // Preserve project scope and escaped IDs on pre-library bookmarks.
-  GoRoute legacy(String path) => GoRoute(
-    path: path,
-    redirect: (_, state) {
-      final suffix = state.uri.pathSegments.skip(path.startsWith('browse') ? 3 : 2);
-      return state.uri.replace(pathSegments: ['', category.slug, ...suffix]).toString();
-    },
-  );
   return GoRoute(
     path: '$prefix${category.slug}',
     onExit: switch (category) {
@@ -649,15 +636,6 @@ GoRoute _categoryRoute(
         ),
       ],
       SettingsCategory.mcp => [_mcpDetail(session, ':id')],
-      SettingsCategory.files || SettingsCategory.notes || SettingsCategory.scheduledTasks when linked => [],
-      SettingsCategory.files => [legacy('browse'), GoRoute(path: 'manage', redirect: (_, _) => Routes.files)],
-      SettingsCategory.notes => [legacy('browse'), legacy('browse/:id'), legacy(':id')],
-      SettingsCategory.scheduledTasks => [
-        legacy('browse'),
-        legacy(':task'),
-        legacy(':task/edit'),
-        legacy(':task/duplicate'),
-      ],
       SettingsCategory.archive => [
         _detail(
           session,
@@ -857,7 +835,6 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
             (s) => SchedulesPage(session: session, id: s.pathParameters['task'], leading: const SettingsUp()),
           ),
           _capsuleDetail(session, 'capsules/:id'),
-          ..._legacyCapsules('settings/'),
           for (final c in SettingsCategory.destinations)
             _categoryRoute(session, c, prefix: 'settings/', linked: true),
         ],
@@ -942,16 +919,7 @@ GoRouter buildRouter(AppSession session, {PairFlow? pairFlow}) {
                       for (final c in SettingsCategory.destinations) _categoryRoute(session, c, linked: true),
                     ],
                   ),
-                  ..._legacyCapsules(''),
                   for (final c in SettingsCategory.destinations) _categoryRoute(session, c),
-                  GoRoute(
-                    path: 'devices',
-                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.account),
-                  ),
-                  GoRoute(
-                    path: 'features',
-                    redirect: (_, _) => Routes.settingsCategory(SettingsCategory.notes),
-                  ),
                   GoRoute(path: ':unknown', redirect: (_, _) => Routes.settings),
                 ],
               ),

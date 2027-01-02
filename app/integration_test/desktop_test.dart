@@ -24,7 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
 import 'page_turns.dart';
-import 'pod_native.dart';
+import 'capsule_native.dart';
 import 'desktop_capture.dart';
 
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
@@ -98,7 +98,7 @@ void main() {
       deviceName: 'Test PC',
       connection: (draftId: draft.id, name: 'Server', defaultModel: model),
     );
-    await checkNativePod(t, base, token);
+    await checkNativeCapsule(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
     Directory(root).createSync(recursive: true);
     File('$root/note.txt').writeAsStringSync('desktop-marker-42\n');

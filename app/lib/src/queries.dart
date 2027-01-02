@@ -142,15 +142,15 @@ class SessionQueries {
   Future<ScheduleIndex> readJobs(String q, String? state, String cursor) =>
       api.schedules(q: q.isEmpty ? null : q, state: state, cursor: cursor);
 
-  Query<PodSummary?> capsule(String id) => key((
+  Query<CapsuleSummary?> capsule(String id) => key((
     'capsules',
     ('summary', id),
   ), (a) async => (await a.capsulePage(id: id)).items.where((p) => p.id == id).firstOrNull);
 
   // A permission check must never reuse a read started before revocation.
-  Future<bool> checkPodBrowserAccess(PodSummary pod) async {
-    final current = await fresh(capsule(pod.id)).timeout(const Duration(seconds: 10));
-    return current != null && current.revision == pod.revision && current.canRunBrowser;
+  Future<bool> checkCapsuleBrowserAccess(CapsuleSummary card) async {
+    final current = await fresh(capsule(card.id)).timeout(const Duration(seconds: 10));
+    return current != null && current.revision == card.revision && current.canRunBrowser;
   }
 
   Future<T> fresh<T>(Query<T> key) {

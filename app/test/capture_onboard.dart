@@ -45,6 +45,7 @@ void main() {
                   'auth': {'mode': 'password'},
                   'setup_connect_origin': 'https://connect.unum.tinyrack.net',
                   'setup_mobile_supported': true,
+                  'protocol_version': appProtocolVersion,
                   'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
                 }),
                 onDone: (_) => fail('unexpected setup'),

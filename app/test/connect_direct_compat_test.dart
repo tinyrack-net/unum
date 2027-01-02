@@ -29,6 +29,7 @@ class _Backend implements LocalBackend {
         'version': '1.0.0',
         'configured': true,
         'auth': {'mode': 'password'},
+        'protocol_version': appProtocolVersion,
         'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
       }),
       '/api/auth/login' => _json({'token': _token}),
@@ -40,8 +41,7 @@ class _Backend implements LocalBackend {
         'role': 'user',
         'status': 'active',
       }),
-      '/api/projects' || '/api/conversations' => _json([]),
-      '/api/conversations/page' => _json({}, 404),
+      '/api/projects' || '/api/conversations/page' => _json({'items': []}),
       _ => fail('Unexpected request: ${request.url}'),
     };
   });

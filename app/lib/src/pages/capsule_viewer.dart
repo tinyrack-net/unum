@@ -6,7 +6,7 @@ class CapsulesSettings extends StatefulWidget {
     this.name,
     this.launch,
     this.leading,
-    this.pickSource = _pickPodSource,
+    this.pickSource = _pickCapsuleSource,
     super.key,
   });
   final AppSession session;
@@ -20,12 +20,12 @@ class CapsulesSettings extends StatefulWidget {
 }
 
 class _CapsulesSettingsState extends State<CapsulesSettings>
-    with LiveResources, CommandLane, SettingsAsyncAction<CapsulesSettings>, _PodManagement {
+    with LiveResources, CommandLane, SettingsAsyncAction<CapsulesSettings>, _CapsuleManagement {
   @override
   AppSession get actionSession => widget.session;
   bool browserAvailable = false;
-  PodSummary? pod;
-  PodView? view;
+  CapsuleSummary? card;
+  CapsuleView? view;
   final search = TextEditingController();
   bool searching = false, viewing = false, failed = false, paused = false;
   bool _menuOpen = false;
@@ -36,7 +36,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   CapsuleRefresh? refresher;
   bool _edited = false, _covered = false;
 
-  void _startRefresh(PodSummary item) {
+  void _startRefresh(CapsuleSummary item) {
     _stopRefresh();
     _edited = false;
     if (item.refreshRequest == null && !item.canRefresh) return;
@@ -71,14 +71,14 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     final current = refresher;
     if (current?.pageStatus.value?.state != RefreshState.succeeded || view == null || _edited) return;
     try {
-      final next = await widget.session.api.runPod(pod!.id, revision: current!.revision);
+      final next = await widget.session.api.runCapsule(card!.id, revision: current!.revision);
       if (mounted && current == refresher && view != null && !_edited && !busy) setState(() => view = next);
     } on Exception {
       // Keep the current view.
     }
   }
 
-  Future<String?> _confirmSignIn(PodSummary item, RefreshStatus challenge) async {
+  Future<String?> _confirmSignIn(CapsuleSummary item, RefreshStatus challenge) async {
     final current = refresher;
     final request = item.refreshRequest;
     final route = ModalRoute.of(context);
@@ -89,7 +89,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         !_covered &&
         !_menuOpen &&
         route?.isCurrent == true &&
-        item == pod &&
+        item == card &&
         current == refresher &&
         current?.api == widget.session.api &&
         current?.status == challenge;
@@ -156,7 +156,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     }
   }
 
-  Future<bool> _signIn(PodSummary item, String profile, List<String> addresses) async {
+  Future<bool> _signIn(CapsuleSummary item, String profile, List<String> addresses) async {
     final closed = Completer<bool>();
     final api = widget.session.api;
     await showTRViewer<void>(
@@ -193,7 +193,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     _covered = !TickerMode.valuesOf(context).enabled;
     // The shell retains the library navigator while other surfaces cover it.
     // Dispose its embedded view, including native overlays, without auto-resuming.
-    if (!TickerMode.valuesOf(context).enabled && viewing && pod?.hasBrowser == true) paused = true;
+    if (!TickerMode.valuesOf(context).enabled && viewing && card?.hasBrowser == true) paused = true;
     _followRefresh();
   }
 
@@ -205,7 +205,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     super.dispose();
   }
 
-  List<PodSummary>? pods;
+  List<CapsuleSummary>? capsuleCards;
   String? _cursor;
   String _term = '';
   int _request = 0;
@@ -227,7 +227,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       _term = term;
       _cursor = null;
       _reading = false;
-      pods = null;
+      capsuleCards = null;
       error = null;
     });
     _debounce = Timer(term.isEmpty ? Duration.zero : const Duration(milliseconds: 250), reload);
@@ -245,10 +245,10 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     if (widget.name case final name?) {
       // Only restore the editor from cache. Never execute a cached view or grant.
       final cached = queries.peek(queries.capsule(name));
-      if (cached != null && !cached.hasView) pod = cached;
+      if (cached != null && !cached.hasView) card = cached;
     } else {
       final cached = queries.peek(Queries.capsuleLibrary);
-      pods = cached?.items;
+      capsuleCards = cached?.items;
       _cursor = cached?.nextCursor;
     }
     final launch = widget.launch;
@@ -258,15 +258,15 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         reload().then((_) async {
           if (!mounted ||
               error != null ||
-              pod?.hasView != true ||
-              (launch.revision != null && pod?.revision != launch.revision) ||
+              card?.hasView != true ||
+              (launch.revision != null && card?.revision != launch.revision) ||
               ModalRoute.of(context)?.isCurrent != true) {
             return;
           }
           // A prompt opened mid-transition freezes both pages behind it.
           await _entered(ModalRoute.of(context)?.animation);
-          if (!mounted || pod == null || ModalRoute.of(context)?.isCurrent != true) return;
-          await openCapsule(pod!);
+          if (!mounted || card == null || ModalRoute.of(context)?.isCurrent != true) return;
+          await openCapsule(card!);
         }),
       );
     } else {
@@ -290,11 +290,11 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     final request = ++_request;
     final session = widget.session;
     final term = _term;
-    final target = append ? 0 : pods?.length ?? 0;
+    final target = append ? 0 : capsuleCards?.length ?? 0;
     var cursor = append ? _cursor : null;
-    final rows = <String, PodSummary>{
+    final rows = <String, CapsuleSummary>{
       if (append)
-        for (final item in pods!) item.id: item,
+        for (final item in capsuleCards!) item.id: item,
     };
     setState(() {
       _reading = true;
@@ -316,7 +316,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         }
         cursor = page.nextCursor;
       } while (cursor != null && rows.length < target);
-      pods = rows.values.toList();
+      capsuleCards = rows.values.toList();
       _cursor = cursor;
       if (!management) error = null;
     } on Exception catch (e) {
@@ -356,17 +356,17 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     final queries = widget.session.queries;
     final current = await queries.fresh(queries.capsule(widget.name!));
     if (!mounted) return;
-    pod = current;
-    if (pod == null) {
+    card = current;
+    if (card == null) {
       error = context.l10n.capsuleUnavailable;
       return;
     }
-    if (!pod!.hasView) return;
-    if (!pod!.runAllowed) {
+    if (!card!.hasView) return;
+    if (!card!.runAllowed) {
       error = context.l10n.capsuleRunBlocked;
       return;
     }
-    browserAvailable = pod!.hasBrowser && await podBrowserAvailable();
+    browserAvailable = card!.hasBrowser && await capsuleBrowserAvailable();
   }
 
   Future<void> _policy() async {
@@ -375,15 +375,15 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     if (mounted) await reload();
   }
 
-  Future<void> _manage(PodSummary item, Future<void> Function(PodSummary) action) async {
+  Future<void> _manage(CapsuleSummary item, Future<void> Function(CapsuleSummary) action) async {
     await action(item);
     if (mounted && error == null) await reload();
   }
 
-  bool usesViewer(PodSummary item) => browserAvailable && item.hasBrowser;
+  bool usesViewer(CapsuleSummary item) => browserAvailable && item.hasBrowser;
 
-  Future<void> openCapsule(PodSummary current) async {
-    if (busy || current != pod || !TickerMode.valuesOf(context).enabled) return;
+  Future<void> openCapsule(CapsuleSummary current) async {
+    if (busy || current != card || !TickerMode.valuesOf(context).enabled) return;
     final browser = usesViewer(current);
     if (!current.runAllowed) return;
     if (browser && !current.browser) {
@@ -394,7 +394,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         description: l.capsuleBrowserWarning,
         action: l.capsuleBrowserGrant,
       );
-      if (!ok || !mounted || busy || current != pod) return;
+      if (!ok || !mounted || busy || current != card) return;
       final granted = await _grant(current);
       if (granted == null) return;
       current = granted;
@@ -402,7 +402,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     if (!browser) {
       viewing = widget.launch != null;
       await run(() => loadView());
-      if (!mounted || view == null || error != null || current != pod) return;
+      if (!mounted || view == null || error != null || current != card) return;
       setState(() => _startRefresh(current));
       refresher?.opened();
       return;
@@ -417,10 +417,10 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   }
 
   /// One write for one decision, then the exact version it produced.
-  Future<PodSummary?> _grant(PodSummary current) async {
-    PodSummary? granted;
+  Future<CapsuleSummary?> _grant(CapsuleSummary current) async {
+    CapsuleSummary? granted;
     await run(() async {
-      await widget.session.api.setPodPermissions(current, browser: true);
+      await widget.session.api.setCapsulePermissions(current, browser: true);
       final queries = widget.session.queries;
       final updated = await queries.fresh(queries.capsule(current.id));
       if (!mounted) return;
@@ -428,13 +428,13 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         error = context.l10n.capsuleChanged;
         return;
       }
-      granted = pod = updated;
+      granted = card = updated;
     });
     if (!mounted || error != null || ModalRoute.of(context)?.isCurrent != true) return null;
     return granted;
   }
 
-  Widget running(PodSummary item) {
+  Widget running(CapsuleSummary item) {
     final l = context.l10n;
     final browser = usesViewer(item);
     void close() {
@@ -472,12 +472,12 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                               ],
                             ),
                           )
-                        : PodBrowser(
+                        : CapsuleBrowser(
                             key: ValueKey(instance),
                             // A menu action can keep a dialog above the view after the menu closes.
                             covered: _menuOpen || busy,
                             queries: widget.session.queries,
-                            pod: item,
+                            card: item,
                             refresh: refresher,
                             onLoaded: () => refresher?.opened(),
                             onFailure: () {
@@ -507,9 +507,9 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     final previous = view;
     view = null;
     try {
-      view = await widget.session.api.runPod(
-        pod!.id,
-        revision: previous?.revision ?? pod!.revision,
+      view = await widget.session.api.runCapsule(
+        card!.id,
+        revision: previous?.revision ?? card!.revision,
         fields: fields,
       );
     } on ApiException catch (e) {
@@ -518,7 +518,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
     }
   }
 
-  Widget document(PodView current) => _PodDocument(
+  Widget document(CapsuleView current) => _CapsuleDocument(
     key: ObjectKey(current),
     html: current.html,
     edited: () => _edited = true,
@@ -531,13 +531,13 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
   Widget build(BuildContext context) {
     final l = context.l10n;
     final list = widget.name == null;
-    if (pod case final item? when !busy && browserAvailable && item.refreshRequest != null) {
+    if (card case final item? when !busy && browserAvailable && item.refreshRequest != null) {
       for (final id in demoRefreshScenes) {
         widget.session.onScenario(context, id, () => openCapsule(item));
       }
     }
-    if (pod case final item? when viewing && item.hasView && error == null) return running(item);
-    if (pod case final item? when !list && !item.hasView && error == null) {
+    if (card case final item? when viewing && item.hasView && error == null) return running(item);
+    if (card case final item? when !list && !item.hasView && error == null) {
       return _ToolCapsuleDetails(
         session: widget.session,
         name: item.id,
@@ -556,7 +556,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       );
     }
     final term = search.text.trim();
-    final matches = pods;
+    final matches = capsuleCards;
     final create = CollectionCreate(
       l.capsuleCreate,
       busy ? null : () => createCapsule(context, widget.session),
@@ -567,7 +567,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       iconOnly: true,
       onPressed: busy || widget.session.isDemo ? null : importSource,
     );
-    void launch(PodSummary item) {
+    void launch(CapsuleSummary item) {
       context.go(Routes.capsule(item.id), extra: CapsuleLaunch(item.id, item.revision));
     }
 
@@ -579,7 +579,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
         unawaited(widget.session.setCapsuleListView(!_listView));
       }),
     );
-    Widget grid([List<PodSummary>? items]) => _CapsuleGrid(
+    Widget grid([List<CapsuleSummary>? items]) => _CapsuleGrid(
       key: ValueKey((term, _listView)),
       listView: _listView,
       items: items,
@@ -619,13 +619,13 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
       pattern: list ? Collection(create: create, secondary: [upload, layout]) : const Detail(),
       leading: widget.leading,
       heading: SettingsHeading.secondary(
-        list ? l.settingsCapsules : pod?.title ?? l.settingsCapsules,
+        list ? l.settingsCapsules : card?.title ?? l.settingsCapsules,
         readingColumn: !list && view == null,
       ),
       error: error,
       retry: list ? reload : null,
       children: [
-        if (pod case final item?
+        if (card case final item?
             when item.hasView && view == null && (error == null || !item.runAllowed)) ...[
           TRSettingsGroup(
             children: [
@@ -674,7 +674,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
               TRNavigationRow(
                 label: Text(l.capsuleDuplicate),
                 leading: const Icon(LucideIcons.copyPlus),
-                onPressed: busy ? null : () => duplicatePod(item),
+                onPressed: busy ? null : () => duplicateCapsule(item),
               ),
               TRNavigationRow(
                 label: Text(l.capsuleExport),
@@ -690,7 +690,7 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                 label: l.commonDelete,
                 busy: busy,
                 dirty: false,
-                onPressed: () => deletePod(item),
+                onPressed: () => deleteCapsule(item),
               ),
             ],
           ),
@@ -712,11 +712,11 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
                   ),
             content: (_) => const [],
           )
-        else if (error != null && pod?.runAllowed != false)
+        else if (error != null && card?.runAllowed != false)
           TRButton(onPressed: reload, child: Text(l.capsuleReload))
         else if (view case final current?) ...[
           document(current),
-        ] else if (pod == null || busy)
+        ] else if (card == null || busy)
           const LoadingRows(),
       ],
     );
@@ -725,8 +725,8 @@ class _CapsulesSettingsState extends State<CapsulesSettings>
 
 // An inert fragment, not a browser. Only explicitly supported elements are
 // traversed. No style, event, resource, URL or form destination is interpreted.
-class _PodDocument extends StatelessWidget {
-  const _PodDocument({required this.html, required this.submit, required this.edited, super.key});
+class _CapsuleDocument extends StatelessWidget {
+  const _CapsuleDocument({required this.html, required this.submit, required this.edited, super.key});
   final VoidCallback edited;
   final String html;
   final ValueChanged<Map<String, String>> submit;
@@ -736,7 +736,7 @@ class _PodDocument extends StatelessWidget {
     mainAxisSize: MainAxisSize.max,
     children: [
       for (final node in parseFragment(html).children)
-        if (node.localName == 'form') _PodForm(node, submit, edited) else ..._blocks(context, node),
+        if (node.localName == 'form') _CapsuleForm(node, submit, edited) else ..._blocks(context, node),
     ],
   );
 }
@@ -771,16 +771,16 @@ Iterable<Widget> _blocks(BuildContext context, dom.Element node) sync* {
   }
 }
 
-class _PodForm extends StatefulWidget {
-  const _PodForm(this.form, this.submit, this.edited);
+class _CapsuleForm extends StatefulWidget {
+  const _CapsuleForm(this.form, this.submit, this.edited);
   final VoidCallback edited;
   final dom.Element form;
   final ValueChanged<Map<String, String>> submit;
   @override
-  State<_PodForm> createState() => _PodFormState();
+  State<_CapsuleForm> createState() => _CapsuleFormState();
 }
 
-class _PodFormState extends State<_PodForm> {
+class _CapsuleFormState extends State<_CapsuleForm> {
   final fields = <String, String>{};
 
   @override

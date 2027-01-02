@@ -57,7 +57,7 @@ Future<_Api> _open(WidgetTester t, {bool accountsOnly = false}) async {
     showCapsuleAccessEditor(
       t.element(find.byType(Scaffold)),
       session,
-      const PodSummary('counter', 'Counter', 2),
+      const CapsuleSummary('counter', 'Counter', 2),
       access,
       [],
       [],

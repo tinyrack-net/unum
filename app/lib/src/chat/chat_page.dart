@@ -80,6 +80,7 @@ import 'result_visibility.dart';
 import 'chat_setup.dart';
 import 'queue_panel.dart';
 
+part 'chat_outbox.dart';
 part 'step_panel.dart';
 part 'file_step.dart';
 part 'subagent_inspector.dart';
@@ -274,7 +275,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   late final _store = widget.session.drafts;
   late ChatDraft _current;
   DraftAttachments get _draft => _current.files;
-  ({ChatDraft draft, _UserItem item, String original, int turn})? _sending;
+  final _outbox = _ChatOutbox();
   // A route can change before the socket acknowledges the send. Keep only
   // its layout metadata, never an optimistic transcript preview.
   ({String id, int pageTurn})? _departedSend;
@@ -286,33 +287,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   int _goalRequest = 0;
   bool get _goalBusy => _running || _queue.pending.isNotEmpty;
   bool get _queueing => _running || _queue.pending.isNotEmpty || _queue.paused;
-  ({ChatDraft draft, QueuedMessage message, int turn})? _adding;
-  bool _checkingAdd = false;
-
   void _finishAdd({required bool accepted, bool update = true}) {
-    final pending = _adding;
-    if (pending == null) return;
-    _adding = null;
-    _checkingAdd = false;
-    pending.draft.finish(accepted: accepted);
-    if (!accepted && update && pending.draft == _current) _input.value = _current.value;
-  }
-
-  // A lost ack is ambiguous: look for the UUID in the reopened queue or
-  // the submitted content in new user turns. Never resend automatically.
-  void _checkApplied(Opened snapshot) {
-    final pending = _adding;
-    if (!_checkingAdd || pending == null || pending.draft != _current) return;
-    final message = pending.message;
-    final offset = pending.turn - snapshot.turnStart;
-    for (final user in snapshot.items.whereType<UserItem>().skip(offset < 0 ? 0 : offset)) {
-      if (user.text == message.text &&
-          user.attachments.length == message.attachments.length &&
-          user.attachments.indexed.every((e) => e.$2.id == message.attachments[e.$1].id)) {
-        _finishAdd(accepted: true);
-        return;
-      }
-    }
+    final draft = _outbox.finishAdd(accepted);
+    if (!accepted && update && draft == _current) _input.value = _current.value;
   }
 
   // Keep the normal draft (including selection and files) entirely separate.
@@ -379,37 +356,15 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   bool get _synced => mounted && _link == _Link.online && !_meter.opening && !_loading && !_openFailed;
 
-  // A transport failure is not a rejection. Never replay the write. Check
-  // the next user turn, not just the last text (a prompt can be repeated).
-  void _reconcileSend(List<TranscriptItem> items, int turnStart) {
-    final pending = _sending;
-    if (pending == null) return;
-    if (pending.draft != _current) {
-      // A same-socket route switch passed the send without an error.
-      _finishSend();
-      return;
-    }
-    final offset = pending.turn - turnStart;
-    final user = offset < 0 ? null : items.whereType<UserItem>().skip(offset).firstOrNull;
-    final files = pending.item.files;
-    _finishSend(
-      accepted:
-          user != null &&
-          user.text == pending.item.text &&
-          user.attachments.length == files.length &&
-          files.indexed.every((entry) => user.attachments[entry.$1].id == entry.$2.id),
-    );
-  }
-
   void _interrupted() {
     _clearEdit();
-    if (_adding != null && _adding!.draft == _current && _open != null) {
-      _checkingAdd = true;
+    if (_outbox.adding != null && _outbox.adding!.draft == _current && _open != null) {
+      _outbox.checkingAdd = true;
     } else {
       _finishAdd(accepted: false);
     }
     // Without a known conversation there is no snapshot to reconcile.
-    if (_open == null || _sending?.draft != _current) _finishSend(accepted: false);
+    if (_open == null || _outbox.sending?.draft != _current) _finishSend(accepted: false);
   }
 
   void _bindDraft(String? id, {bool initial = false}) {
@@ -425,9 +380,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   }
 
   void _finishSend({bool accepted = true, bool update = true}) {
-    final pending = _sending;
+    final pending = _outbox.sending;
     if (pending == null) return;
-    _sending = null;
+    _outbox.sending = null;
     final departed = _departedSend;
     _departedSend = null;
     if (accepted &&
@@ -602,13 +557,16 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   /// the first message of a new chat, until the router catches up.
   String? _open;
 
-  // For legacy/demo transcripts without a sequence use the last known
-  // committed sequence at the time of the request, never at receipt.
-  int _requestedSeq = 0;
   int _resultSeq = 0;
+  int? _refreshingResult;
 
   void _refreshResult() {
     if (_synced && !_running && _editing == null && _requestingEdit == null) {
+      // A stale transcript must never mark a result read or trigger another
+      // socket open on every paint. Retry on a newer result or a fresh link.
+      final target = widget.session.activity[_open]?.resultSeq;
+      if (target != null && target == _refreshingResult) return;
+      _refreshingResult = target;
       setState(() => _openChat(reconnect: true));
     }
   }
@@ -671,8 +629,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.unauthorized) await widget.session.unauthorized();
-      // Older servers only support the original follow-up default.
-      if (mounted && e.status == 404) setState(() => _sendMode = SendMode.followUp);
     }
   }
 
@@ -791,7 +747,6 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     if (!reconnect) _failures = 0;
     _openFailed = false;
     _olderRequest = null;
-    _requestedSeq = widget.session.activity[_open]?.resultSeq ?? 0;
     final requestId = _meter.open(_open, reconnect: reconnect);
     if (_link != _Link.online) return;
     _refreshPending = false;
@@ -965,6 +920,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
       await conn.connect();
       if (!mounted || !identical(conn, _conn)) return;
       _monitor.connected();
+      _refreshingResult = null;
       _openChat(reconnect: true);
     } catch (_) {
       if (identical(conn, _conn)) _monitor.lost();
@@ -978,7 +934,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
   void _rememberTranscript() {
     final id = _open;
     if (id == null || widget.session.conversationRemoved(id)) return;
-    if (_sending?.draft == _current) {
+    if (_outbox.sending?.draft == _current) {
       if (_pageTurn case final turn?) _departedSend = (id: id, pageTurn: turn);
       return;
     }
@@ -1016,8 +972,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     final page = target == null ? null : _recent.takePage(target);
     if (sameSession) _rememberTranscript();
     // Leaving before recovery means the pending turn cannot be checked.
-    if (!_synced && _sending?.draft == _current) _finishSend(accepted: false);
-    if (_checkingAdd) _finishAdd(accepted: false);
+    if (!_synced && _outbox.sending?.draft == _current) _finishSend(accepted: false);
+    if (_outbox.checkingAdd) _finishAdd(accepted: false);
     _clearEdit();
     _queue = const QueueChanged(0, false, []);
     _goal = null;
@@ -1026,6 +982,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     _open = id;
     unawaited(_resolveSummary(id));
     _resultSeq = 0;
+    _refreshingResult = null;
     setState(() {
       _viewport = Object();
       _restoring = preview == null && widget.searchIndex == null ? position : null;
@@ -1211,7 +1168,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         e is! Opened &&
         e is! CoreError &&
         e is! QueueAck &&
-        !(_sending != null && _sending!.draft != _current && (e is Created || e is TurnActivity))) {
+        !(_outbox.sending != null &&
+            _outbox.sending!.draft != _current &&
+            (e is Created || e is TurnActivity))) {
       return;
     }
     if (e is AssistantDelta || e is AssistantStart) {
@@ -1254,8 +1213,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     setState(() {
       switch (e) {
         case QueueAck(:final id, :final message):
-          if (_adding?.message.id != id) return;
-          final current = _adding!.draft == _current;
+          if (_outbox.adding?.message.id != id) return;
+          final current = _outbox.adding!.draft == _current;
           _finishAdd(accepted: message == null);
           if (current && message != null) {
             _blockComposer(context.l10n.serverError(message));
@@ -1300,10 +1259,9 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               _clearEdit();
             }
           }
-          final accepted = e.pending.any((item) => item.id == _adding?.message.id);
-          if (accepted || _checkingAdd) _finishAdd(accepted: accepted);
+          if (_outbox.queued(e) case final accepted?) _finishAdd(accepted: accepted);
         case QueueApplied(:final id, :final item):
-          if (id == _adding?.message.id) _finishAdd(accepted: true);
+          if (id == _outbox.adding?.message.id) _finishAdd(accepted: true);
           _pageTurn = _nextTurn;
           if (_following.value) _scroll.moveToTail(sent: true);
           _items.add(_fromTranscript(item));
@@ -1314,7 +1272,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         case Opened(:final items, :final running):
           _goal = e.goal;
           if (_goal == null) _goalRequest = 0;
-          _checkApplied(e);
+          if (_outbox.applied(e, _current)) _finishAdd(accepted: true);
           // A refresh of the current turn must not drop its reserved space or
           // rebase the scroll coordinates. Never inherit it on a later turn.
           final samePage =
@@ -1324,7 +1282,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               _snapshotStart == null;
           _rejected = null;
           _stopping = false;
-          _reconcileSend(items, e.turnStart);
+          if (_outbox.accepted(e, _current) case final accepted?) _finishSend(accepted: accepted);
           final forms = {
             for (final r in _index.requests.values)
               if (r.state is RequestPending) r.id: r.formVersion + (r.responding ? 1 : 0),
@@ -1358,7 +1316,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             }
           }
           if (!running && (e.revision == null || _refreshPending)) _previewUsage();
-          _resultSeq = e.resultSeq ?? _requestedSeq;
+          _resultSeq = e.resultSeq ?? 0;
           _running = running;
           _activity = e.activity;
           _loading = false;
@@ -1378,12 +1336,12 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           if (_activity == null) _running = false;
           _items.add(_CommandItem(text));
         case Created(:final conversation):
-          final origin = _sending?.draft;
+          final origin = _outbox.sending?.draft;
           if (origin == null) return;
           _store.created(origin, conversation.id);
           widget.session.addConversation(conversation);
           if (origin != _current) {
-            final turn = _sending!.turn;
+            final turn = _outbox.sending!.turn;
             _departedSend = (id: conversation.id, pageTurn: turn);
             return;
           }
@@ -1399,7 +1357,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
             }
           });
         case TurnActivity():
-          final otherDraft = _sending != null && _sending!.draft != _current;
+          final otherDraft = _outbox.sending != null && _outbox.sending!.draft != _current;
           _finishSend();
           if (otherDraft) return;
           _meter.invalidatePreview();
@@ -1491,7 +1449,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
           final id = _open;
           if (id != null) widget.session.touchConversation(id);
         case CoreError(:final message):
-          if (_checkingAdd) _finishAdd(accepted: false);
+          if (_outbox.checkingAdd) _finishAdd(accepted: false);
           _stopping = false;
           for (final r in _index.requests.values) {
             if (r.responding) {
@@ -1499,8 +1457,8 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
               r.formVersion++;
             }
           }
-          final otherDraft = _sending != null && _sending!.draft != _current;
-          final pending = _sending;
+          final otherDraft = _outbox.sending != null && _outbox.sending!.draft != _current;
+          final pending = _outbox.sending;
           _finishSend(accepted: false);
           if (otherDraft) return;
           _discardUnconfirmedPreview();
@@ -1574,7 +1532,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   void _send(String text, {SendMode mode = SendMode.followUp, bool fromPanel = false, Goal? replaceGoal}) {
     if (_confirmingGoal) return;
-    if (_sending != null || _adding != null || !_synced || _restoring != null) return;
+    if (_outbox.busy || !_synced || _restoring != null) return;
     // Goal controls must reach a running turn rather than become queued text.
     final parsed = parseCommand(text);
     final isGoal = parsed?.command == ChatCommand.goal;
@@ -1587,7 +1545,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         steer: _canChooseSendMode && mode == SendMode.steer,
         interrupt: _canChooseSendMode && mode == SendMode.interrupt,
       );
-      setState(() => _adding = (draft: _current, message: message, turn: _nextTurn));
+      setState(() => _outbox.adding = (draft: _current, message: message, turn: _nextTurn));
       _write((conn) => conn.queueAdd(message));
       return;
     }
@@ -1643,11 +1601,11 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
     }
     final files = _current.submit(fromPanel ? '' : original, includeFiles: !isGoal);
     final item = _UserItem(text, files);
-    _sending = (draft: _current, item: item, original: original, turn: _nextTurn);
+    _outbox.sending = (draft: _current, item: item, original: original, turn: _nextTurn);
     setState(() {
       _rejected = null;
       _seeking = false;
-      _pageTurn = _sending!.turn;
+      _pageTurn = _outbox.sending!.turn;
       _items.add(item);
       _activity = null;
       _running = true;
@@ -1816,12 +1774,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
         : null;
     final floating = !empty && !_needsModel;
     final ready =
-        _sending == null &&
-        _adding == null &&
-        _synced &&
-        _restoring == null &&
-        !missingProject &&
-        (!queueing || _open != null);
+        !_outbox.busy && _synced && _restoring == null && !missingProject && (!queueing || _open != null);
     final canAttach = _canAttach;
     final canSend = ready && _draft.ready;
     final choices = !secureEntry && !queueing && canSend && !_input.value.composing.isValid
@@ -1918,7 +1871,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
                           onAttach: canAttach ? _draft.addReference : null,
                           viewerAttach: _viewerAttach,
                           pendingRequests: _index.detached.values.toList(),
-                          sending: _sending?.item,
+                          sending: _outbox.sending?.item,
                           rejected: _rejected?.item,
                           userActions: _userActions,
                           bottomInset: bottomInset,
@@ -2307,7 +2260,7 @@ class _ChatPageState extends State<ChatPage> implements RequestResponder {
 
   Widget _userActions(int turn, _UserItem item, bool unanswered) {
     final local = item == _rejected?.item;
-    final enabled = !_branching && !_running && _synced && _sending == null;
+    final enabled = !_branching && !_running && _synced && _outbox.sending == null;
     final last = _items.lastOrNull;
     final retry = local || (unanswered && last is _ErrorItem && last.turnFailed);
     return _messageActions([

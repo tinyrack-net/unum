@@ -12,7 +12,7 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/files/thumbnail.dart';
 import 'package:unum_app/src/files/viewer.dart';
 import 'package:unum_app/src/l10n/localization.dart';
-import 'package:unum_app/src/pages/pod_browser.dart' show StaticHtmlSurface;
+import 'package:unum_app/src/pages/capsule_browser.dart' show StaticHtmlSurface;
 
 class _InfoApi implements CoreApi {
   @override

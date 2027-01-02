@@ -35,15 +35,15 @@ import 'agent_permissions.dart' show openPermissions;
 import 'permission_editor.dart' show PermissionScope;
 import 'asset_documents.dart';
 import 'capsule_refresh.dart';
-import 'pod_browser.dart';
+import 'capsule_browser.dart';
 import 'vault_editor.dart';
 import 'vault_page.dart';
 
 part 'capsule_grid.dart';
 part 'capsule_create.dart';
 part 'capsule_refresh_view.dart';
-part 'pods_page.dart';
-part 'pod_management.dart';
+part 'capsule_viewer.dart';
+part 'capsule_management.dart';
 part 'capsule_access.dart';
 
 Widget? _toolDescription(Object? tool, Object? name) {
@@ -139,14 +139,14 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
     });
   }
 
-  Future<void> _sources(Map<String, dynamic> data, Map<String, String> files, bool legacy) async {
+  Future<void> _sources(Map<String, dynamic> data, Map<String, String> files) async {
     final name = data['name'] as String;
     final draft = AssetDocuments(
       files,
       selected: files.keys.where((p) => p.endsWith('.js')).firstOrNull ?? files.keys.first,
-      fixed: legacy ? files.keys.toSet() : {'capsule.json'},
+      fixed: {'capsule.json'},
       locked: {'capsule.json'},
-      allowFiles: !legacy,
+      allowFiles: true,
     );
     var saved = false;
     _editing = true;
@@ -174,16 +174,12 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
   Widget build(BuildContext context) {
     final data = selected;
     final name = data?['name'] as String?;
-    final script = selected?['script'] as Map<String, dynamic>?;
     final files = (selected?['files'] as Map?)?.cast<String, String>() ?? {};
     final manifest = selected?['manifest'];
     final tools = manifest is Map ? manifest['tools'] : null;
     final l = context.l10n;
-    final sources = script == null
-        ? files
-        : {'index.js': script['code'] as String, 'tests.js': script['tests'] as String};
     final grants = <String>{};
-    for (final def in [?script, if (tools is Map) ...tools.values.whereType<Map>()]) {
+    for (final def in tools is Map ? tools.values.whereType<Map>() : const <Map>[]) {
       for (final (key, label) in [
         ('read', l.sourceRead),
         ('write', l.sourceWrite),
@@ -261,12 +257,12 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
           Section.list(
             title: l.capsuleDeveloper,
             children: [
-              if (sources.isNotEmpty)
+              if (files.isNotEmpty)
                 TRNavigationRow(
                   label: Text(l.capsuleSourceCode),
-                  description: Text(l.skillsFileCount(sources.length)),
+                  description: Text(l.skillsFileCount(files.length)),
                   leading: const Icon(LucideIcons.folder),
-                  onPressed: busy ? null : () => _sources(data!, sources, script != null),
+                  onPressed: busy ? null : () => _sources(data!, files),
                 ),
               if (grants.isNotEmpty)
                 TRDisclosureRow(
@@ -274,7 +270,7 @@ class _ToolCapsuleDetailsState extends State<_ToolCapsuleDetails>
                   leading: const Icon(LucideIcons.shieldCheck),
                   content: TRText.selectable(grants.join('\n')),
                 ),
-              if (script == null && tools is! Map) Text(l.capsuleInvalid),
+              if (tools is! Map) Text(l.capsuleInvalid),
               if (tools is Map)
                 for (final e in tools.entries)
                   TRDisclosureRow(

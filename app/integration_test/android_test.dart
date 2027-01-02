@@ -35,7 +35,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resource_sync.dart';
 import 'page_turns.dart';
-import 'pod_native.dart';
+import 'capsule_native.dart';
 
 import '../test/support/decision_layout.dart';
 
@@ -120,7 +120,7 @@ void main() {
     final api = CoreApi(CoreConfig(baseUrl: base, token: token));
     final chat = await api.updateChatSetting(ChatSetting.defaultSendMode, SendMode.followUp.wire);
     expect(chat.defaultSendMode, SendMode.followUp);
-    await checkNativePod(t, base, token);
+    await checkNativeCapsule(t, base, token);
     SharedPreferences.setMockInitialValues({'core.url': base, 'core.token': token});
 
     final session = AppSession();
@@ -147,8 +147,8 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Location'), findsOneWidget);
 
-    // Permission is granted by the runner (pm grant), so turning it on does
-    // not wait on the system dialog.
+    // The runner checks an existing grant; it never grants permission.
+    debugPrint('android location: checking device capability');
     final location = session.device.link.features.firstWhere((f) => f.id == 'location');
     expect(session.device.link.supported(location), isTrue, reason: 'location services on in the emulator');
     final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Location');
@@ -184,6 +184,7 @@ void main() {
     await t.tap(toggle);
     await _until(t, () => !session.device.link.enabled(location));
     expect(location, isA<PlatformFeature>());
+    debugPrint('android location: passed');
   });
 }
 

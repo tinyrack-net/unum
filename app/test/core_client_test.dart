@@ -372,6 +372,7 @@ void main() {
       'version': '0.1.0',
       'configured': false,
       'auth': {'mode': 'password'},
+      'protocol_version': appProtocolVersion,
       'llm_defaults': {'presets': [], 'base_url': 'https://x/v1', 'model': 'm', 'has_key': true},
     });
     expect(s.configured, isFalse);

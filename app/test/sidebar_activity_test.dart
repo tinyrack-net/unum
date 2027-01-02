@@ -190,12 +190,30 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('a stale snapshot does not loop or acknowledge an unseen result', (t) async {
+    final s = await showChat(t, 'chat.markdown');
+    await t.pumpAndSettle();
+    s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 1)]);
+    await t.pumpAndSettle(
+      const Duration(milliseconds: 100),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 5),
+    );
+    expect(s.activity['demo']!.unread, isTrue);
+    s.backend.resultSequences['demo'] = 2;
+    s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 2)]);
+    await t.pumpAndSettle();
+    expect(s.activity['demo']!.readSeq, 2);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('the mobile drawer hides the active result until closed', (t) async {
     final s = await showChat(t, 'chat.markdown', mobile: true);
     await t.pumpAndSettle();
     final controller = t.widget<TRAppShell>(find.byType(TRAppShell)).controller!;
     controller.openMobileNavigation();
     await t.pumpAndSettle();
+    s.backend.resultSequences['demo'] = 2;
     s.activity.seed([ConversationActivity(id: 'demo', outcome: 'failed', resultSeq: 2)]);
     await t.pumpAndSettle();
     expect(s.activity['demo']!.unread, isTrue);
@@ -211,6 +229,7 @@ void main() {
     final router = GoRouter.of(t.element(find.byType(ChatPage)));
     router.go(Routes.settings);
     await t.pumpAndSettle();
+    s.backend.resultSequences['demo'] = 1;
     s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 1)]);
     await t.pumpAndSettle();
     expect(s.activity['demo']!.unread, isTrue);
@@ -229,6 +248,7 @@ void main() {
     await t.dragFrom(const Offset(780, 350), const Offset(0, 120));
     await t.pumpAndSettle();
     expect(position.extentAfter, greaterThan(1));
+    s.backend.resultSequences['demo'] = 1;
     s.activity.seed([ConversationActivity(id: 'demo', outcome: 'completed', resultSeq: 1)]);
     await t.pumpAndSettle();
     expect(s.activity['demo']!.unread, isTrue);

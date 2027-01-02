@@ -454,7 +454,7 @@ class _McpDetailState extends State<McpDetail>
       if (current(version)) setState(() => _setConfig(config));
     } on ApiException catch (e) {
       if (!current(version)) return;
-      // Offline or older environments still show their last known state.
+      // Offline environments still show their last known state.
       if (e.unauthorized) await session.unauthorized();
       if (current(version)) setState(() => _setConfig(null));
     }
@@ -685,7 +685,6 @@ class _McpDetailState extends State<McpDetail>
       case McpState.checking:
         return TRAlert(variant: TRStatusVariant.info, title: Text(l.mcpChecking));
       case McpState.connected || McpState.off:
-        if (e.legacy) return TRAlert(title: Text(l.mcpLegacyHint(e.env!.displayName)));
         if (_config case final c? when !c.writable) return TRAlert(title: Text(l.mcpReadOnlyHint));
         return null;
     }
@@ -700,9 +699,6 @@ class _McpDetailState extends State<McpDetail>
     switch (now.connection) {
       case McpState.connected:
         TRToast.show(context, message: l.mcpFoundTools(now.toolCount), variant: TRStatusVariant.success);
-      case McpState.off when now.isLocal:
-        // An older envd skips services that are off.
-        TRToast.show(context, message: l.mcpCheckNeedsUpdate, variant: TRStatusVariant.warning);
       default: // The page shows the problem.
     }
   }

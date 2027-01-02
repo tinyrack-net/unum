@@ -70,19 +70,17 @@ void main() {
       expect(entry.needsAttention, isFalse);
     });
 
-    test('an older envd shows its tools as read-only entries', () {
-      final entry = mcpEntries(const [], [
+    test('catalog names alone never create a settings entry', () {
+      final entries = mcpEntries(const [], [
         env(
-          'old',
+          'box',
           config: false,
           tools: {
             'echo': ['say'],
           },
         ),
-      ]).single;
-      expect(entry.legacy, isTrue);
-      expect(entry.manageable, isFalse);
-      expect(entry.toolNames, ['say']);
+      ]);
+      expect(entries, isEmpty);
     });
 
     test('ids split at the first ~', () {
@@ -165,7 +163,7 @@ void main() {
     expect(explainMcpError(l, 'WSL supports commands only, not URLs').$2, McpField.url);
     expect(explainMcpError(l, 'HTTP 401').$1, l.mcpErrorAuth);
     expect(explainMcpError(l, 'MCP_UNTRUSTED_MOUNT_POINT'), (l.mcpMount, McpField.command));
-    expect(explainMcpError(l, 'Windows (os error 448)'), (l.mcpMount, McpField.command));
+    expect(explainMcpError(l, 'MCP_CWD_INVALID: MCP_UNTRUSTED_MOUNT_POINT'), (l.mcpMount, McpField.folder));
     expect(explainMcpError(l, 'MCP_CWD_INVALID'), (l.mcpBadFolder, McpField.folder));
     expect(explainMcpError(l, 'MCP_PATH_NOT_FOUND'), (l.mcpBadCommand, McpField.command));
     expect(explainMcpError(l, 'boom').$1, l.mcpErrorGeneric);

@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../l10n/localization.dart';
-import '../pages/pod_browser.dart' show StaticHtmlSurface, podBrowserAvailable;
+import '../pages/capsule_browser.dart' show StaticHtmlSurface, capsuleBrowserAvailable;
 import 'blend_thumbnail.dart';
 import 'preview.dart';
 import 'viewer_controls.dart';
@@ -82,7 +82,7 @@ class _ModelViewerState extends State<ModelViewer> {
         if (!mounted) return;
         if (image != null) setState(() => poster = image);
       }
-      final available = await podBrowserAvailable();
+      final available = await capsuleBrowserAvailable();
       if (!mounted) return;
       if (!available) {
         setState(() => failed = true);

@@ -98,7 +98,7 @@ class _Api implements CoreApi {
   @override
   Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async {
     await pending?.future;
-    return CapsulePage([PodSummary('demo', title, version)]);
+    return CapsulePage([CapsuleSummary('demo', title, version)]);
   }
 
   @override

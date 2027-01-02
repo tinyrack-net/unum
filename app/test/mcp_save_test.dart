@@ -34,7 +34,7 @@ class _Api extends Fake implements CoreApi {
     'other': {'command': 'uvx'},
   };
   final patches = <Map<String, dynamic>>[];
-  bool checked = false, oldEnvd = false, supportsDisabledSave = true;
+  bool checked = false, supportsDisabledSave = true;
 
   @override
   Future<List<McpServerInfo>> mcpServers() async => [_server()];
@@ -86,7 +86,7 @@ class _Api extends Fake implements CoreApi {
   @override
   Future<List<PolicyTool>> policyTools() async => policyCatalog(current, servers: [_server()]);
   @override
-  Future<List<PodSummary>> toolCapsules() async => [];
+  Future<List<CapsuleSummary>> toolCapsules() async => [];
 
   List<Map<String, dynamic>> get _status => [
     for (final e in local.entries)
@@ -126,7 +126,7 @@ class _Api extends Fake implements CoreApi {
   }) async {
     if (refresh.isNotEmpty) {
       calls.add('refresh');
-      checked = !oldEnvd;
+      checked = true;
       return envMcp(env);
     }
     patches.add({'set': set, 'remove': remove, 'allow': allowErrors});
@@ -323,27 +323,21 @@ void main() {
     expect(permissionControl(t, buy).value, 'deny');
   });
 
-  for (final old in [false, true]) {
-    testWidgets(
-      'checking a local service that is off ${old ? 'needs a newer envd' : 'reports its tool count'}',
-      (t) async {
-        final session = await open(t, 'pc~files', (api) {
-          api.oldEnvd = old;
-          api.local['files']['enabled'] = false;
-        });
-        final l = words(t);
-        await pressPermission(t, l.mcpCheck);
-        expect(session.api.calls, ['refresh']);
-        expect(session.api.patches, isEmpty);
-        expect(find.text(old ? l.mcpCheckNeedsUpdate : l.mcpFoundTools(1)), findsOneWidget);
-        expect(find.text(l.mcpToolsLabel), findsNothing);
-        expect(isOn(t), isFalse);
-        // An unsaved connection cannot be checked.
-        await type(t, l.mcpCommand, 'bunx');
-        expect(row(t, l.mcpCheck).onPressed, isNull);
-      },
-    );
-  }
+  testWidgets('checking a local service that is off reports its tool count', (t) async {
+    final session = await open(t, 'pc~files', (api) {
+      api.local['files']['enabled'] = false;
+    });
+    final l = words(t);
+    await pressPermission(t, l.mcpCheck);
+    expect(session.api.calls, ['refresh']);
+    expect(session.api.patches, isEmpty);
+    expect(find.text(l.mcpFoundTools(1)), findsOneWidget);
+    expect(find.text(l.mcpToolsLabel), findsNothing);
+    expect(isOn(t), isFalse);
+    // An unsaved connection cannot be checked.
+    await type(t, l.mcpCommand, 'bunx');
+    expect(row(t, l.mcpCheck).onPressed, isNull);
+  });
 
   testWidgets('a missing command blocks a pending switch until corrected', (t) async {
     final session = await open(t, 'pc~files');

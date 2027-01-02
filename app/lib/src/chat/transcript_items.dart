@@ -104,19 +104,19 @@ class _ToolItem extends _Item {
   void finish(bool? success, String result) {
     ok = success;
     output = result;
-    savedPod = null;
+    savedCapsule = null;
     // Links are derived from the committed result, never from prose or pending calls.
     if (name == 'capsule_save' && success == true && result.length <= 4096) {
       try {
-        final pod = PodSummary.fromJson(jsonDecode(result));
+        final card = CapsuleSummary.fromJson(jsonDecode(result));
         if (arguments case {'capsule': String requested, 'revision': int previous}
-            when requested == pod.id &&
+            when requested == card.id &&
                 previous >= 0 &&
-                pod.revision == previous + 1 &&
-                RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$').hasMatch(pod.id) &&
-                pod.title.trim().isNotEmpty &&
-                pod.title.length <= 200) {
-          savedPod = pod;
+                card.revision == previous + 1 &&
+                RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$').hasMatch(card.id) &&
+                card.title.trim().isNotEmpty &&
+                card.title.length <= 200) {
+          savedCapsule = card;
         }
       } on TypeError {
         // Malformed optional summary fields must not break the transcript.
@@ -140,7 +140,7 @@ class _ToolItem extends _Item {
   final Object? arguments;
   bool? ok;
   String? output;
-  PodSummary? savedPod;
+  CapsuleSummary? savedCapsule;
 
   /// Start of this call, not of the turn, which may include waiting for the user.
   final DateTime? startedAt;

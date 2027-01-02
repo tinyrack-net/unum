@@ -55,13 +55,13 @@ class _Api implements CoreApi {
   }
 
   @override
-  Future<List<PodSummary>> toolCapsules() async => [];
+  Future<List<CapsuleSummary>> toolCapsules() async => [];
 
   @override
   Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async => cursor == null
-      ? const CapsulePage([PodSummary('view', 'Dashboard', 1, hasView: true)], 'next')
+      ? const CapsulePage([CapsuleSummary('view', 'Dashboard', 1, hasView: true)], 'next')
       : const CapsulePage([
-          PodSummary('tools', 'Calendar', 1, tools: ['today']),
+          CapsuleSummary('tools', 'Calendar', 1, tools: ['today']),
         ]);
 
   @override

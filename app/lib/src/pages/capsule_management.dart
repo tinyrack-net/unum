@@ -1,11 +1,11 @@
 part of 'capsules_page.dart';
 
 // Reading source and refreshing management data never launch a capsule.
-mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
+mixin _CapsuleManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSettings> {
   Future<void> refreshLibrary();
   Future<void> accessSaved();
 
-  Widget options(PodSummary item, {VoidCallback? onOpen, VoidCallback? onClose}) {
+  Widget options(CapsuleSummary item, {VoidCallback? onOpen, VoidCallback? onClose}) {
     final l = context.l10n;
     // On compact web, the menu sheet must consume its synthetic history
     // entry before GoRouter writes the destination URL.
@@ -62,7 +62,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
           ),
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.copyPlus),
-            onPressed: () => duplicatePod(item),
+            onPressed: () => duplicateCapsule(item),
             child: Text(l.capsuleDuplicate),
           ),
           TRMenuItem(
@@ -72,7 +72,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
           ),
           TRMenuItem(
             leadingIcon: const Icon(LucideIcons.trash2),
-            onPressed: () => deletePod(item),
+            onPressed: () => deleteCapsule(item),
             child: Text(l.commonDelete),
           ),
         ],
@@ -81,7 +81,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
   }
 
   // Check the selected source before asking, never between confirmation and the write.
-  Future<void> review(PodSummary selected, Future<void> Function(PodSummary) show) => run(() async {
+  Future<void> review(CapsuleSummary selected, Future<void> Function(CapsuleSummary) show) => run(() async {
     final current = await _matchingRevision(widget.session, selected);
     if (!mounted) return;
     if (current == null) {
@@ -104,44 +104,45 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     if (mounted) await refreshLibrary();
   }
 
-  Future<void> editAccess(PodSummary selected, {bool accountsOnly = false}) => review(selected, (item) async {
-    final api = widget.session.api;
-    final access = await api.capsuleAccess(item.id);
-    if (!mounted) return;
-    if (access.sourceRevision == null) {
-      error = context.l10n.capsuleAccessUpdateRequired;
-      return;
-    }
-    if (access.sourceRevision != item.revision) {
-      error = context.l10n.capsuleChanged;
-      await refreshLibrary();
-      return;
-    }
-    final queries = widget.session.queries;
-    final secrets = access.credentials.isEmpty ? <SecretInfo>[] : await queries.fresh(Queries.secrets);
-    final envs = accountsOnly || access.environments.isEmpty
-        ? <EnvInfo>[]
-        : await queries.fresh(Queries.envs);
-    final profiles = accountsOnly || access.profiles.isEmpty
-        ? <BrowserProfile>[]
-        : await api.browserProfiles();
-    if (!mounted) return;
-    final save = await showCapsuleAccessEditor(
-      context,
-      widget.session,
-      item,
-      access,
-      secrets,
-      envs,
-      profiles,
-      accountsOnly: accountsOnly,
-    );
-    if (!mounted || save == null) return;
-    if (save || widget.name != null) await accessSaved();
-    if (mounted) await refreshLibrary();
-  });
+  Future<void> editAccess(CapsuleSummary selected, {bool accountsOnly = false}) =>
+      review(selected, (item) async {
+        final api = widget.session.api;
+        final access = await api.capsuleAccess(item.id);
+        if (!mounted) return;
+        if (access.sourceRevision == null) {
+          error = context.l10n.capsuleAccessUpdateRequired;
+          return;
+        }
+        if (access.sourceRevision != item.revision) {
+          error = context.l10n.capsuleChanged;
+          await refreshLibrary();
+          return;
+        }
+        final queries = widget.session.queries;
+        final secrets = access.credentials.isEmpty ? <SecretInfo>[] : await queries.fresh(Queries.secrets);
+        final envs = accountsOnly || access.environments.isEmpty
+            ? <EnvInfo>[]
+            : await queries.fresh(Queries.envs);
+        final profiles = accountsOnly || access.profiles.isEmpty
+            ? <BrowserProfile>[]
+            : await api.browserProfiles();
+        if (!mounted) return;
+        final save = await showCapsuleAccessEditor(
+          context,
+          widget.session,
+          item,
+          access,
+          secrets,
+          envs,
+          profiles,
+          accountsOnly: accountsOnly,
+        );
+        if (!mounted || save == null) return;
+        if (save || widget.name != null) await accessSaved();
+        if (mounted) await refreshLibrary();
+      });
 
-  Future<void> editInfo(PodSummary selected) => review(selected, (item) async {
+  Future<void> editInfo(CapsuleSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     var name = item.title, description = item.description, icon = item.icon, color = item.color;
     final save = await showAdaptiveEditor<bool>(
@@ -203,7 +204,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (save == true && mounted) {
       await mutate((api) async {
-        await api.updatePodMetadata(
+        await api.updateCapsuleMetadata(
           item,
           title: name.trim(),
           description: description.trim(),
@@ -214,7 +215,7 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     }
   });
 
-  Future<void> duplicatePod(PodSummary selected) => review(selected, (item) async {
+  Future<void> duplicateCapsule(CapsuleSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     var name = item.title;
     final title = await showAdaptiveEditor<String>(
@@ -253,12 +254,12 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (title != null && mounted) {
       await mutate((api) async {
-        await api.managePod(item, 'duplicate', title: title);
+        await api.manageCapsule(item, 'duplicate', title: title);
       });
     }
   });
 
-  Future<void> deletePod(PodSummary selected) => review(selected, (item) async {
+  Future<void> deleteCapsule(CapsuleSummary selected) => review(selected, (item) async {
     final l = context.l10n;
     final ok = await confirmSettingsDanger(
       context,
@@ -268,13 +269,13 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (ok && mounted) {
       await mutate((api) async {
-        await api.managePod(item, 'delete');
+        await api.manageCapsule(item, 'delete');
         if (mounted && widget.name != null) context.pop();
       });
     }
   });
 
-  Future<void> history(PodSummary selected, {bool currentOnly = false}) => review(selected, (item) async {
+  Future<void> history(CapsuleSummary selected, {bool currentOnly = false}) => review(selected, (item) async {
     final session = widget.session;
     final restore = await showTRDialog<_Restore>(
       context: context,
@@ -285,14 +286,14 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
       await refreshLibrary();
     } else {
       await mutate((api) async {
-        await api.managePod(restore.item, 'restore', sourceRevision: restore.revision);
+        await api.manageCapsule(restore.item, 'restore', sourceRevision: restore.revision);
       });
     }
   });
 
-  Future<void> exportSource(PodSummary selected) => review(selected, (item) async {
+  Future<void> exportSource(CapsuleSummary selected) => review(selected, (item) async {
     final l = context.l10n;
-    final source = await widget.session.api.podSource(item.id, item.revision);
+    final source = await widget.session.api.capsuleSource(item.id, item.revision);
     if (!mounted) return;
     if (source.id != item.id || source.revision != item.revision) {
       error = l.capsuleChanged;
@@ -346,14 +347,14 @@ mixin _PodManagement on State<CapsulesSettings>, SettingsAsyncAction<CapsulesSet
     );
     if (!ok || !mounted) return;
     final api = widget.session.api;
-    await api.importPod(source);
+    await api.importCapsule(source);
     if (mounted) await refreshLibrary();
   });
 }
 
-typedef _Restore = ({PodSummary item, int revision});
+typedef _Restore = ({CapsuleSummary item, int revision});
 
-Future<PodSummary?> _matchingRevision(AppSession session, PodSummary selected) async {
+Future<CapsuleSummary?> _matchingRevision(AppSession session, CapsuleSummary selected) async {
   final current = await session.queries.fresh(session.queries.capsule(selected.id));
   if (current == null || current.revision != selected.revision || current.hasView != selected.hasView) {
     return null;
@@ -374,7 +375,7 @@ bool _validDescription(String text) => text.runes.length <= 120 && !_control.has
         (key) => !const {'format', 'title', 'description', 'icon', 'color', 'code', 'files'}.contains(key),
       ) ||
       data.containsKey('code') == data.containsKey('files') ||
-      !const {'unum-capsule-v1', 'unum-pod-v1'}.contains(data['format'])) {
+      data['format'] != 'unum-capsule-v1') {
     throw const FormatException();
   }
   final title = data['title'];
@@ -407,7 +408,7 @@ bool _validDescription(String text) => text.runes.length <= 120 && !_control.has
   return (title: title, tools: 0);
 }
 
-Future<XFile?> _pickPodSource() => openFile(
+Future<XFile?> _pickCapsuleSource() => openFile(
   acceptedTypeGroups: const [
     XTypeGroup(
       label: 'JSON',
@@ -422,7 +423,7 @@ class _SourceHistory extends StatefulWidget {
   const _SourceHistory({required this.session, required this.item, required this.currentOnly});
   final bool currentOnly;
   final AppSession session;
-  final PodSummary item;
+  final CapsuleSummary item;
   @override
   State<_SourceHistory> createState() => _SourceHistoryState();
 }
@@ -430,10 +431,10 @@ class _SourceHistory extends StatefulWidget {
 class _SourceHistoryState extends State<_SourceHistory> with CommandLane, SettingsAsyncAction {
   @override
   AppSession get actionSession => widget.session;
-  List<PodVersion>? versions;
+  List<CapsuleVersion>? versions;
   late int revision = widget.item.revision;
-  PodSource? source;
-  PodSource? baseline;
+  CapsuleSource? source;
+  CapsuleSource? baseline;
   bool stale = false;
   String? path;
 
@@ -449,7 +450,7 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
     final api = widget.session.api;
     final item = widget.item;
     if (!widget.currentOnly) {
-      final history = versions ?? await api.podHistory(item.id);
+      final history = versions ?? await api.capsuleHistory(item.id);
       if (!mounted) return;
       if (history.firstOrNull?.revision != item.revision) {
         stale = true;
@@ -458,7 +459,7 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
       }
       versions = history;
     }
-    final data = await api.podSource(item.id, selection);
+    final data = await api.capsuleSource(item.id, selection);
     if (!mounted) return;
     if (data.id != item.id || data.revision != selection) {
       stale = true;
@@ -542,7 +543,7 @@ class _SourceHistoryState extends State<_SourceHistory> with CommandLane, Settin
             TRNavigationRow(
               disclosure: false,
               onPressed: () {
-                Map<String, String> files(PodSource value) =>
+                Map<String, String> files(CapsuleSource value) =>
                     value.code == null ? value.files : {'view.js': value.code!};
                 final compare = revision != current && baseline != null;
                 showCapsuleSourceReview(

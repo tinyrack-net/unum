@@ -15,8 +15,8 @@ import 'package:unum_app/src/core_client.dart';
 import 'package:unum_app/src/l10n/localization.dart';
 import 'package:unum_app/src/pages/capsule_refresh.dart';
 import 'package:unum_app/src/pages/capsules_page.dart';
-import 'package:unum_app/src/pages/pod_bridge.dart';
-import 'package:unum_app/src/pages/pod_browser.dart';
+import 'package:unum_app/src/pages/capsule_bridge.dart';
+import 'package:unum_app/src/pages/capsule_browser.dart';
 import 'package:unum_app/src/queries.dart';
 import 'package:unum_app/src/session.dart';
 
@@ -72,7 +72,7 @@ class _Server {
     client: MockClient(_answer),
   );
 
-  PodSummary get pod => PodSummary.fromJson(summary);
+  CapsuleSummary get card => CapsuleSummary.fromJson(summary);
   Map<String, dynamic> get summary => {
     'id': 'sales',
     'title': 'Sales',
@@ -94,7 +94,9 @@ class _Server {
     if (offline) throw http.ClientException('offline');
     switch (r.url.pathSegments.last) {
       case 'library':
-        return reply([summary]);
+        return reply({
+          'items': [summary],
+        });
       case 'permissions':
         final input = jsonDecode(r.body) as Map<String, dynamic>;
         permissions.add(input);
@@ -279,10 +281,10 @@ void main() {
 
   test('wire fields are optional and malformed declarations are refused', () {
     const old = {'id': 'a', 'title': 'A', 'revision': 1, 'has_view': true};
-    final legacy = PodSummary.fromJson(old);
+    final legacy = CapsuleSummary.fromJson(old);
     expect((legacy.refresh, legacy.refreshRequest, legacy.canRefresh), (false, null, false));
-    expect(PodSummary.fromJson({...old, 'refresh': true}).canRefresh, isTrue);
-    final full = PodSummary.fromJson({...old, 'refresh': true, 'refresh_request': _request});
+    expect(CapsuleSummary.fromJson({...old, 'refresh': true}).canRefresh, isTrue);
+    final full = CapsuleSummary.fromJson({...old, 'refresh': true, 'refresh_request': _request});
     expect(full.canRefresh, isTrue);
     expect(full.refreshRequest!.sites, ['https://store.example.com', 'https://reports.example.com']);
     RefreshRequest named(String? name) => RefreshRequest.fromJson({..._request, 'profile_name': name});
@@ -304,7 +306,7 @@ void main() {
     expect(sending.sends, ['https://any.example.com/']);
     expect(full.refreshRequest!.minInterval, const Duration(minutes: 5));
     expect(
-      () => PodSummary.fromJson({
+      () => CapsuleSummary.fromJson({
         ...old,
         'refresh_request': {'calls': <String>[]},
       }),
@@ -323,10 +325,10 @@ void main() {
     var view = false, metadata = false;
     unawaited(
       api
-          .podHttp(
+          .capsuleHttp(
             'a',
             revision: 1,
-            request: const PodRequest(method: 'GET', path: '/api/x'),
+            request: const CapsuleRequest(method: 'GET', path: '/api/x'),
           )
           .then((_) {}, onError: (Object _) => view = true),
     );
@@ -340,16 +342,16 @@ void main() {
   });
 
   group('bridge', () {
-    PodBridge bridge(_Server server, {CapsuleRefresh? refresh}) {
+    CapsuleBridge bridge(_Server server, {CapsuleRefresh? refresh}) {
       final queries = SessionQueries(server.api);
       addTearDown(queries.dispose);
-      return PodBridge(queries: queries, pod: server.pod, refresh: refresh);
+      return CapsuleBridge(queries: queries, card: server.card, refresh: refresh);
     }
 
     group('browser streams', () {
       const id = 'e3d00932-d08a-4ecb-b91b-0d5ec9cc872c';
       const open = [1, 'GET', '/api/items', null, null];
-      late PodBridge view;
+      late CapsuleBridge view;
       late List<Map<String, dynamic>> parts;
       late Future<http.Response> Function() read;
       setUp(() {
@@ -381,9 +383,9 @@ void main() {
         );
         final queries = SessionQueries(api);
         addTearDown(queries.dispose);
-        view = PodBridge(
+        view = CapsuleBridge(
           queries: queries,
-          pod: const PodSummary('a b', 'A', 5, hasView: true),
+          card: const CapsuleSummary('a b', 'A', 5, hasView: true),
           refresh: null,
         );
       });
@@ -569,9 +571,9 @@ void main() {
       final refresh = CapsuleRefresh(api: api, id: 'sales', revision: 1)
         ..status = const RefreshStatus(RefreshState.succeeded);
       addTearDown(refresh.dispose);
-      final view = PodBridge(
+      final view = CapsuleBridge(
         queries: queries,
-        pod: const PodSummary('sales', 'Sales', 1, hasView: true, internet: true),
+        card: const CapsuleSummary('sales', 'Sales', 1, hasView: true, internet: true),
         refresh: refresh,
       );
       await view.request([1, 'GET', 'https://cdn.example.org/a.js', null, null]);
@@ -581,7 +583,7 @@ void main() {
     test('pages see no run, address or profile, and cannot run in a loop', () async {
       expect(
         jsonDecode(
-          PodBridge.pageJson(
+          CapsuleBridge.pageJson(
             const RefreshStatus(RefreshState.loginRequired, run: 'r', loginUrl: 'https://x', finishedAt: 5),
           ),
         ),
@@ -635,7 +637,7 @@ void main() {
       final reconnected = ValueNotifier(0);
       final refresh = start(server, reconnected: reconnected);
       await flush(t);
-      expect(jsonDecode(PodBridge.pageJson(refresh.pageStatus.value!))['error'], 'offline');
+      expect(jsonDecode(CapsuleBridge.pageJson(refresh.pageStatus.value!))['error'], 'offline');
       server.offline = false;
       reconnected.value++;
       await flush(t);
@@ -689,7 +691,7 @@ void main() {
         expect((refresh.denied, refresh.changed, refresh.busy), (denied, changed, false));
         expect(refresh.status!.state, RefreshState.failed);
         expect(
-          jsonDecode(PodBridge.pageJson(refresh.pageStatus.value!))['error'],
+          jsonDecode(CapsuleBridge.pageJson(refresh.pageStatus.value!))['error'],
           changed ? 'changed' : 'denied',
         );
       }
@@ -760,7 +762,7 @@ void main() {
     await settle(t);
     await press(t, 'Open capsule');
     expect(find.byType(TRDialog), findsNothing);
-    expect(find.byType(PodBrowser), findsOneWidget);
+    expect(find.byType(CapsuleBrowser), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   }, skip: Platform.isMacOS);
 
@@ -789,7 +791,7 @@ void main() {
     );
     expect((await shell.fetch('GET', '/api/sales')).last, '{"version":4}');
     expect((await shell.fetch('POST', '/api/sales', '{}')).first, 200);
-    expect(find.byType(PodBrowser), findsOneWidget);
+    expect(find.byType(CapsuleBrowser), findsOneWidget);
     expect(icon('Refresh'), findsNothing);
     await shell.send('refresh');
     expect(server.forced, [false, true]);
@@ -810,7 +812,7 @@ void main() {
     await shell.load();
     await shell.send('loaded');
     await settle(t);
-    expect(find.byType(PodBrowser), findsNothing);
+    expect(find.byType(CapsuleBrowser), findsNothing);
     expect(find.textContaining('The capsule stopped'), findsOneWidget);
     final count = shell.replies.length;
     await shell.send('refresh');
@@ -843,7 +845,7 @@ void main() {
       expect(find.textContaining('Update time unknown'), findsNothing);
       expect(find.textContaining('2026'), findsNothing);
       expect(find.text(action), findsNothing);
-      expect(find.byType(PodBrowser), findsOneWidget);
+      expect(find.byType(CapsuleBrowser), findsOneWidget);
       if (state == 'failed') {
         await shell.send('refresh');
         expect(server.forced, [false, true]);
@@ -858,11 +860,11 @@ void main() {
         final viewer = t.widget<BrowserViewer>(find.byType(BrowserViewer));
         expect(viewer.profile, _request['profile'], reason: 'the ID, never the name');
         expect(viewer.addresses, ['https://store.example.com/login', 'https://store.example.com']);
-        expect(find.byType(PodBrowser), findsNothing, reason: 'native views paint above overlays');
+        expect(find.byType(CapsuleBrowser), findsNothing, reason: 'native views paint above overlays');
         viewer.onClosed!(true);
         Navigator.of(t.element(find.byType(BrowserViewer))).pop();
         await settle(t);
-        expect(find.byType(PodBrowser), findsOneWidget);
+        expect(find.byType(CapsuleBrowser), findsOneWidget);
         expect(server.forced, [false]);
         await shell.load();
         expect(shell.events.last, 'idle');
@@ -928,7 +930,7 @@ void main() {
     expect(find.textContaining('data'), findsNothing);
     expect(icon('Refresh'), findsNothing);
     await settle(t);
-    expect(find.byType(PodBrowser), findsOneWidget);
+    expect(find.byType(CapsuleBrowser), findsOneWidget);
     expect(old.forced, isEmpty);
     await t.pumpWidget(const SizedBox.shrink());
     await t.pump(const Duration(seconds: 30));

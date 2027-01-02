@@ -14,7 +14,7 @@ import 'package:unum_app/src/l10n/localization.dart';
 
 import 'capture_fonts.dart';
 
-const error448 = 'The path cannot be traversed because it contains an untrusted mount point. (os error 448)';
+const error448 = 'MCP_UNTRUSTED_MOUNT_POINT: Windows 448 (ERROR_UNTRUSTED_MOUNT_POINT).';
 
 class _Failure implements LocalBackend {
   _Failure(this.demo);
@@ -132,7 +132,7 @@ void main() {
             await tester.pumpAndSettle();
             await tester.tap(button.first);
             await tester.pumpAndSettle();
-            final raw = find.textContaining('os error 448', findRichText: true);
+            final raw = find.textContaining('MCP_UNTRUSTED_MOUNT_POINT', findRichText: true);
             expect(raw, findsWidgets);
             if (raw.evaluate().isNotEmpty) {
               await tester.ensureVisible(raw.first);

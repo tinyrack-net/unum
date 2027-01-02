@@ -27,7 +27,7 @@ Future<String> _shell(Map<String, dynamic> bundle) async {
   final bytes = utf8.encode(jsonEncode({...bundle, 'internet': false, 'actions': actions}));
   if (bytes.length > 512 * 1024) throw const FormatException('Capture bundle too large');
   final [host, action, layout, shell] = await Future.wait([
-    for (final name in ['pod_host', 'pod_action', 'pod_layout', 'capture_renderer'])
+    for (final name in ['capsule_host', 'capsule_action', 'capsule_layout', 'capture_renderer'])
       rootBundle.loadString('web/$name.js'),
   ]);
   // Only packaged scripts become executable here. The bundle crosses the
@@ -159,7 +159,7 @@ String _fileShell(
   bool native = true,
   FilePayload? payload,
 }) {
-  // Only the trusted parent signals readiness. Never install pod_host, a
+  // Only the trusted parent signals readiness. Never install capsule_host, a
   // message listener, or a reply path. File bytes are data, not shell markup.
   final String launch;
   final modelTransfer = payload?.android == true;

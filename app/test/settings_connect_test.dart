@@ -285,12 +285,9 @@ void main() {
         ..getStatus = status
         ..remote = true;
       final l = await openAdmin(t, f);
-      expect(find.text(l.connectAdminUpgrade), findsOneWidget);
+      expect(find.text(l.connectFailure), findsOneWidget);
       expect(find.byType(TRSwitch), findsNothing);
-      expect(
-        () => ConnectServiceSettings.fromJson(f.snapshot).change(remote: true, mobile: true),
-        throwsStateError,
-      );
+      expect(() => ConnectServiceSettings.fromJson(f.snapshot), throwsFormatException);
       expect(f.writes, isEmpty);
     });
   }

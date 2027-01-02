@@ -10,9 +10,9 @@ import 'package:web/web.dart' as web;
 import '../core_client.dart';
 import '../queries.dart';
 import 'capsule_refresh.dart';
-import 'pod_bridge.dart';
+import 'capsule_bridge.dart';
 
-@JS('unumMountPod')
+@JS('unumMountCapsule')
 external _Mounted _mount(
   web.HTMLIFrameElement frame,
   JSString bundle,
@@ -31,10 +31,10 @@ extension type _Mounted(JSFunction close) implements JSFunction {
   external void refreshed(JSString status);
 }
 
-class PodBrowser extends StatefulWidget {
-  const PodBrowser({
+class CapsuleBrowser extends StatefulWidget {
+  const CapsuleBrowser({
     required this.queries,
-    required this.pod,
+    required this.card,
     this.covered = false,
     required this.onFailure,
     this.refresh,
@@ -44,25 +44,25 @@ class PodBrowser extends StatefulWidget {
   final CapsuleRefresh? refresh;
   final VoidCallback? onLoaded;
   final SessionQueries queries;
-  final PodSummary pod;
+  final CapsuleSummary card;
   final bool covered;
   final VoidCallback onFailure;
   @override
-  State<PodBrowser> createState() => _PodBrowserState();
+  State<CapsuleBrowser> createState() => _CapsuleBrowserState();
 }
 
-class _PodBrowserState extends State<PodBrowser> {
+class _CapsuleBrowserState extends State<CapsuleBrowser> {
   _Mounted? _view;
   web.HTMLIFrameElement? _frame;
 
   @override
-  void didUpdateWidget(PodBrowser oldWidget) {
+  void didUpdateWidget(CapsuleBrowser oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.covered != widget.covered) _frame?.inert = widget.covered;
   }
 
   Timer? _timer;
-  late final _bridge = PodBridge(queries: widget.queries, pod: widget.pod, refresh: widget.refresh);
+  late final _bridge = CapsuleBridge(queries: widget.queries, card: widget.card, refresh: widget.refresh);
   bool _active = true;
   bool _checking = false;
   @override
@@ -82,7 +82,7 @@ class _PodBrowserState extends State<PodBrowser> {
 
   void _announce() {
     final status = widget.refresh?.pageStatus.value;
-    if (_active && status != null) _view?.refreshed(PodBridge.pageJson(status).toJS);
+    if (_active && status != null) _view?.refreshed(CapsuleBridge.pageJson(status).toJS);
   }
 
   void _fail() {
@@ -122,10 +122,10 @@ class _PodBrowserState extends State<PodBrowser> {
     frame.style.border = '0';
     _frame = frame;
     frame.inert = widget.covered;
-    frame.title = widget.pod.title;
+    frame.title = widget.card.title;
     try {
-      if (!widget.pod.canRunBrowser) return _fail();
-      final bundle = await widget.queries.api.podBundle(widget.pod);
+      if (!widget.card.canRunBrowser) return _fail();
+      final bundle = await widget.queries.api.capsuleBundle(widget.card);
       if (!_active || !mounted) return;
       _view = _mount(
         frame,
@@ -134,7 +134,7 @@ class _PodBrowserState extends State<PodBrowser> {
           'css': bundle.css,
           'js': bundle.js,
           'assets': bundle.assets,
-          'internet': widget.pod.internet,
+          'internet': widget.card.internet,
         }).toJS,
         ((JSString data) => _invoke(data).toJS).toJS,
         _fail.toJS,
@@ -155,7 +155,7 @@ class _PodBrowserState extends State<PodBrowser> {
       HtmlElementView.fromTagName(tagName: 'iframe', onElementCreated: _start);
 }
 
-Future<bool> podBrowserAvailable() async => true;
+Future<bool> capsuleBrowserAvailable() async => true;
 
 class StaticHtmlSurface extends StatelessWidget {
   const StaticHtmlSurface({

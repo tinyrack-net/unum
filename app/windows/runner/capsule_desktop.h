@@ -7,10 +7,10 @@
 
 #include <memory>
 
-class PodDesktop {
+class CapsuleDesktop {
  public:
-  PodDesktop(flutter::BinaryMessenger* messenger, HWND view);
-  ~PodDesktop();
+  CapsuleDesktop(flutter::BinaryMessenger* messenger, HWND view);
+  ~CapsuleDesktop();
 
  private:
   struct Session;

@@ -1,8 +1,8 @@
-#include "pod_desktop.h"
+#include "capsule_desktop.h"
 
 #include <cstring>
 
-#ifdef UNUM_POD_WEBKIT
+#ifdef UNUM_CAPSULE_WEBKIT
 #include <glib/gstdio.h>
 #include <webkit2/webkit2.h>
 
@@ -11,7 +11,7 @@
 
 namespace {
 
-#ifdef UNUM_POD_WEBKIT
+#ifdef UNUM_CAPSULE_WEBKIT
 // Flutter authorizes the revision/session and supplies a trusted shell, never
 // guest markup. The sandboxed srcdoc cannot access the top document. WebKit's
 // native handlers are otherwise visible in *every* frame, so register only in
@@ -522,7 +522,7 @@ void call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     fl_method_call_respond_success(call, supported, nullptr);
     return;
   }
-#ifdef UNUM_POD_WEBKIT
+#ifdef UNUM_CAPSULE_WEBKIT
   auto* host = static_cast<Host*>(data);
   if (host->capture) {
     if (capture_call(host, method, fl_method_call_get_args(call), call)) return;
@@ -538,14 +538,14 @@ void call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
 
 }  // namespace
 
-void pod_desktop_attach(GtkWindow* window, FlView* view) {
+void capsule_desktop_attach(GtkWindow* window, FlView* view) {
   auto* messenger = fl_engine_get_binary_messenger(fl_view_get_engine(view));
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   auto* channel = fl_method_channel_new(messenger, "net.tinyrack.unum/capsule-desktop",
                                         FL_METHOD_CODEC(codec));
   auto* capture = fl_method_channel_new(messenger, "net.tinyrack.unum/capsule-capture",
                                         FL_METHOD_CODEC(codec));
-#ifdef UNUM_POD_WEBKIT
+#ifdef UNUM_CAPSULE_WEBKIT
   auto* overlay = gtk_overlay_new();
   gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), overlay);

@@ -614,7 +614,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
     final pageTurn = widget.session.pageTurns.value ? widget.pageTurn : null;
     var turn = widget.turnStart - 1;
     var answer = <_AssistantItem>[];
-    final savedPods = <String, PodSummary>{};
+    final savedCapsules = <String, CapsuleSummary>{};
     for (var i = 0; i < items.length; i++) {
       final item = items[i];
       if (item is _UserItem) {
@@ -623,8 +623,8 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       } else if (item is _AssistantItem) {
         answer.add(item);
       }
-      if (item case _ToolItem(savedPod: final PodSummary saved)) {
-        savedPods[saved.id] = saved;
+      if (item case _ToolItem(savedCapsule: final CapsuleSummary saved)) {
+        savedCapsules[saved.id] = saved;
       }
       final prev = i > 0 ? items[i - 1] : null;
       final joinBefore = _compact(prev);
@@ -665,7 +665,7 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
         while (i + 1 != boundary && _isStep(items.elementAtOrNull(i + 1))) {
           final step = items[++i];
           steps.add(step);
-          if (step case _ToolItem(savedPod: final saved?)) savedPods[saved.id] = saved;
+          if (step case _ToolItem(savedCapsule: final saved?)) savedCapsules[saved.id] = saved;
         }
         final last = i == items.length - 1;
         final joinAfter = _compact(items.elementAtOrNull(i + 1));
@@ -697,30 +697,30 @@ class _ConversationTranscriptState extends State<_ConversationTranscript> {
       // The approval follows the tool call in a persisted transcript. Keep the
       // result after both and outside the collapsible tool history.
       final followingItem = i + 1 < items.length ? items[i + 1] : null;
-      if (savedPods.isNotEmpty && followingItem is! _RequestItem && !_isStep(followingItem)) {
+      if (savedCapsules.isNotEmpty && followingItem is! _RequestItem && !_isStep(followingItem)) {
         gap(AppGap.of(context).group);
-        final pods = savedPods.values.toList();
+        final capsuleCards = savedCapsules.values.toList();
         children.add(
           () => TRNavigationGroup(
             children: [
-              for (final pod in pods)
+              for (final card in capsuleCards)
                 TRNavigationRow(
                   leading: const Icon(LucideIcons.box),
-                  label: Text(pod.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  description: Text(context.l10n.capsuleChatLink(pod.id)),
+                  label: Text(card.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  description: Text(context.l10n.capsuleChatLink(card.id)),
                   onPressed: () {
-                    final route = Routes.capsule(pod.id);
+                    final route = Routes.capsule(card.id);
                     final inSearch = GoRouterState.of(context).uri.path.startsWith('${Routes.search}/');
                     context.push(
                       inSearch ? '${Routes.search}$route' : route,
-                      extra: CapsuleLaunch(pod.id, pod.revision),
+                      extra: CapsuleLaunch(card.id, card.revision),
                     );
                   },
                 ),
             ],
           ),
         );
-        savedPods.clear();
+        savedCapsules.clear();
       }
       if (latest && preparing) {
         gap(_gap(item, null));

@@ -795,6 +795,7 @@ void main() {
         'version': 'test',
         'configured': true,
         'auth': {'mode': mode},
+        'protocol_version': appProtocolVersion,
         'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
       });
       await tester.pumpWidget(_app(AccountSettings(session: session)));
@@ -914,6 +915,7 @@ void main() {
         'version': 'test',
         'configured': true,
         'auth': {'mode': 'password'},
+        'protocol_version': appProtocolVersion,
         'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
       });
     addTearDown(session.dispose);

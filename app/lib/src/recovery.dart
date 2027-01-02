@@ -102,7 +102,8 @@ class Recovery extends ChangeNotifier {
     }
   }
 
-  void reset() {
+  void reset({bool clearSockets = false}) {
+    if (clearSockets) _sockets.clear();
     if (!active) return;
     _generation++;
     _tick?.cancel();

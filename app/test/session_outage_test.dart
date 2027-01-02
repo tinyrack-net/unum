@@ -42,7 +42,6 @@ class _Backend implements LocalBackend {
   _Backend({
     Future<http.Response> Function(http.Request)? diagnostics,
     http.Response? status,
-    http.Response? projects,
     Future<http.Response> Function()? me,
     Future<http.Response> Function()? folders,
     Future<http.Response> Function()? page,
@@ -61,12 +60,12 @@ class _Backend implements LocalBackend {
                    'version': '1.0.0',
                    'configured': true,
                    'auth': {'mode': 'password'},
+                   'protocol_version': appProtocolVersion,
                    'llm_defaults': {'base_url': '', 'model': '', 'has_key': false, 'presets': []},
                  }),
-           '/api/me' => await me?.call() ?? _html(404),
-           '/api/projects' => await folders?.call() ?? projects ?? _json([]),
-           '/api/conversations/page' => await page?.call() ?? _html(404),
-           '/api/conversations' => _json([]),
+           '/api/me' => await me?.call() ?? _account('a'),
+           '/api/projects' => await folders?.call() ?? _json({'items': []}),
+           '/api/conversations/page' => await page?.call() ?? _json({'items': []}),
            _ => fail('Unexpected request: ${request.url}'),
          };
        });
@@ -143,7 +142,8 @@ void main() {
       log: log,
       diagnostics: (_) async => http.Response('', 204),
       me: () async => _account('a'),
-      folders: () async => expired ? _json({'error': 'session expired; sign in again'}, 401) : _json([]),
+      folders: () async =>
+          expired ? _json({'error': 'session expired; sign in again'}, 401) : _json({'items': []}),
     );
     setUp(() {
       SharedPreferences.setMockInitialValues({});
@@ -250,11 +250,11 @@ void main() {
         expect(session.stage, AppStage.ready);
         expect(session.accountId, 'a');
         expect(session.conversations, isNull);
-        folders.complete(_json([]));
+        folders.complete(_json({'items': []}));
         await tester.pump();
         expect(session.conversations, isNull);
         expect(session.recovery.active, isFalse);
-        page.complete(_html(404));
+        page.complete(_json({'items': []}));
         await tester.pump();
         expect(session.conversations, isEmpty);
       });
@@ -395,7 +395,7 @@ void main() {
       var bad = true;
       final backend = _Backend(
         me: () async => _account('a'),
-        folders: () async => bad ? _json({}) : _json([]),
+        folders: () async => bad ? _json({}) : _json({'items': []}),
       );
       final session = AppSession.demo();
       addTearDown(session.dispose);
@@ -420,17 +420,17 @@ void main() {
     await checkOpen(_Backend(status: _html(200)), AppStage.unreachable);
   });
 
-  test('projects 502 keeps the saved session offline', () async {
-    await checkOpen(_Backend(projects: _html(502)), AppStage.unreachable);
+  test('identity 502 keeps the saved session offline', () async {
+    await checkOpen(_Backend(me: () async => _html(502)), AppStage.unreachable);
   });
 
-  test('proxy HTML 401 on projects does not invalidate the saved session', () async {
-    await checkOpen(_Backend(projects: _html(401)), AppStage.unreachable);
+  test('proxy HTML 401 on identity does not invalidate the saved session', () async {
+    await checkOpen(_Backend(me: () async => _html(401)), AppStage.unreachable);
   });
 
   test('session expiration clears the token and requires login', () async {
     final expired = _json({'error': 'session expired; sign in again'}, 401);
-    await checkOpen(_Backend(projects: expired), AppStage.login, expectedToken: null);
+    await checkOpen(_Backend(me: () async => expired), AppStage.login, expectedToken: null);
   });
 
   test('a healthy server restores the saved session', () async {
@@ -492,7 +492,7 @@ void main() {
     var calls = 0;
     final backend = _Backend(
       probe: () => ++calls == 2 ? stalled.future : null,
-      folders: () async => calls >= 3 ? folders.future : _json([]),
+      folders: () async => calls >= 3 ? folders.future : _json({'items': []}),
     );
     await session.open(CoreConfig(baseUrl: _url, token: _token, backend: backend));
     await tester.pump();
@@ -506,7 +506,7 @@ void main() {
     await tester.pump(const Duration(seconds: 9));
     expect(session.recovery.busy, isTrue);
     expect(session.recovery.showNotice, isFalse);
-    folders.complete(_json([]));
+    folders.complete(_json({'items': []}));
     await tester.pump();
     expect(session.recovery.active, isFalse);
     expect(session.config, same(login));
@@ -522,7 +522,7 @@ void main() {
     final backend = _Backend(
       folders: () async {
         checks++;
-        return down ? _html(401) : _json([]);
+        return down ? _html(401) : _json({'items': []});
       },
       me: () async => _account('a'),
     );

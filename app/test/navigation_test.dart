@@ -61,6 +61,7 @@ class _Session extends AppSession {
           'role': 'admin',
           'status': 'active',
         },
+        '/api/projects' => {'items': []},
         '/api/admin/users' => [],
         '/api/admin/resources' => {'revision': 1, 'settings': [], 'recent': []},
         '/api/browser/profiles' => [
@@ -155,10 +156,27 @@ class _Session extends AppSession {
         '/api/capsules' => ['demo'],
         '/api/capsules/demo' => {
           'name': 'demo',
-          'script': {'code': 'test', 'tests': ''},
+          'manifest': {'tools': <String, dynamic>{}},
+          'files': {'capsule.json': '{"tools":{}}', 'index.js': 'export default () => ({});'},
         },
         _ => [],
       };
+      if (r.url.path == '/api/capsules/-/library' && r.url.queryParameters['tools'] != 'true') {
+        final id = r.url.queryParameters['id'];
+        final term = (r.url.queryParameters['q'] ?? '').toLowerCase();
+        return http.Response(
+          jsonEncode({
+            'items': (data as List)
+                .where(
+                  (row) =>
+                      (id == null || id == row['id']) &&
+                      '${row['title']} ${row['description']}'.toLowerCase().contains(term),
+                )
+                .toList(),
+          }),
+          200,
+        );
+      }
       return http.Response(jsonEncode(data), 200);
     }),
   );
@@ -1129,12 +1147,12 @@ void main() {
         await t.enterText(input, original);
         await back(url.substring(0, url.lastIndexOf('/')));
       }
-      router.go('/settings/capsules');
+      router.go(Routes.capsules);
       await check(Routes.capsules);
       expect(find.byType(SettingsShell), findsNothing);
-      for (final path in ['/settings/capsules/counter', '/capsules/counter', '/capsules/counter/manage']) {
+      for (final path in ['/capsules/counter', '/capsules/counter/manage']) {
         router.go('$path?launch=true');
-        await check(path.startsWith('/settings/') ? Routes.capsuleManage('counter') : path);
+        await check(path);
         final page = t.widget<CapsulesSettings>(find.byType(CapsulesSettings));
         expect(page.name, 'counter');
         expect(page.launch, isNull);
@@ -1153,11 +1171,11 @@ void main() {
       await back(Routes.capsules, header: true);
       expect(t.widget<EditableText>(find.byType(EditableText).last).controller.text, 'increments');
       for (final path in [Routes.notes, Routes.schedules, Routes.files]) {
-        router.go('/settings$path/browse');
+        router.go(path);
         await check(path);
         expect(find.byType(SettingsShell), findsNothing);
       }
-      router.go('/settings/notes/new');
+      router.go('/notes/new');
       await check('/notes/new');
       await t.enterText(find.byType(EditableText).last, 'body only');
       for (final nextWidth in [width == 390 ? 1280.0 : 390.0, width]) {
@@ -1169,7 +1187,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Discard'));
       await check('/settings/model');
-      router.go('/settings/notes/n');
+      router.go('/notes/n');
       await check('/notes/n');
       await t.enterText(find.byType(EditableText).first, 'saved title');
       await t.pump(); // Rebuild the Save binding after the first change.

@@ -37,6 +37,7 @@ Future<(ConnectionServer, List<String>)> _open(
         'setup_connect_origin': ?origin,
         'setup_mobile_supported': mobile,
         'auth': {'mode': 'oidc'},
+        'protocol_version': appProtocolVersion,
         'llm_defaults': {
           'base_url': url,
           'model': 'server-model',

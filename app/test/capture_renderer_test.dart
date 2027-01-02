@@ -96,7 +96,7 @@ void main() {
       final shell = interactiveFileShell(attack, dark: false, native: native);
       expect(shell, contains("frame.setAttribute('sandbox', 'allow-scripts')"));
       expect(shell, isNot(contains('allow-same-origin')));
-      expect(shell, isNot(contains('unumMountPod')));
+      expect(shell, isNot(contains('unumMountCapsule')));
       expect(shell, isNot(contains('parent.evil')));
       final payload = RegExp(r"mount\('([^']+)'\)").firstMatch(shell)![1]!;
       final child = utf8.decode(base64Decode(payload));
@@ -110,7 +110,7 @@ void main() {
     final shell = args['html'] as String;
     expect(shell, contains("frame.setAttribute('sandbox', '')"));
     expect(shell, isNot(contains('parent.evil')));
-    expect(shell, isNot(contains('unumMountPod')));
+    expect(shell, isNot(contains('unumMountCapsule')));
     expect(shell, isNot(contains('allow-scripts')));
     final check = expectLater(pending, throwsStateError);
     await message(packet, id: args['id'] as String);

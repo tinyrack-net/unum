@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart' show Clipboard;
 
+import '../core_client.dart' show ApiException;
 import '../connect/invite.dart';
 import '../connect/pair_client.dart' show ConnectPairFailure;
 import '../connect/pair_flow.dart';
@@ -249,8 +250,14 @@ class _ConnectPageState extends State<ConnectPage> with CommandLane {
     await runCommand(() async {
       try {
         await widget.onConnect(url, current);
-      } catch (_) {
-        if (current()) setState(() => _error = context.l10n.authRetryAddress);
+      } catch (error) {
+        if (!mounted || revision != _revision) return;
+        final l = context.l10n;
+        setState(
+          () => _error = error is ApiException && error.code == 'protocol_mismatch'
+              ? l.coreProtocolMismatch
+              : l.authRetryAddress,
+        );
       }
     }, onStart: () => _error = null);
   }

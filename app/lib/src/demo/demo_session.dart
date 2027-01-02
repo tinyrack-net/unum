@@ -114,6 +114,7 @@ class DemoBackend implements LocalBackend {
   final Set<DemoFlag> flags;
   final captureFiles = <String, List<int>>{};
   final gate = RequestGate();
+  final resultSequences = <String, int>{'report': 1, 'tests': 1};
   final _browserProfiles = <_Json>[
     {
       'id': 'personal',
@@ -322,6 +323,7 @@ class DemoBackend implements LocalBackend {
       _noConnections || scenario == 'settings.model.no-default' || scenario == 'chat.no-default';
 
   late final status = <String, dynamic>{
+    'protocol_version': appProtocolVersion,
     'name': 'Unum Demo',
     'version': '1.0.0',
     'configured': true,
@@ -623,7 +625,7 @@ class DemoBackend implements LocalBackend {
   }
 
   late final capsuleRefresh = DemoCapsuleRefresh(scenario);
-  late final _pods = [
+  late final _capsuleCards = [
     if (scenario.startsWith('capsules.refresh.')) capsuleRefresh.summary,
     for (var i = 0; i < size(1); i++)
       {
@@ -806,7 +808,6 @@ class DemoBackend implements LocalBackend {
     },
     '/api/status': status,
     '/api/envs': envs,
-    '/api/projects': projects,
     '/api/conversations': summaries,
     '/api/settings/providers': <String, dynamic>{
       if (!_noDefault)
@@ -903,7 +904,7 @@ class DemoBackend implements LocalBackend {
     '/api/skills': fixtures.skills,
     '/api/mcp': fixtures.servers,
     '/api/capsules/-/library': [
-      ..._pods,
+      ..._capsuleCards,
       if (!flags.contains(DemoFlag.single))
         for (final (i, name) in fixtures.capsules.indexed) _dashboard(i, name),
     ],
@@ -1140,33 +1141,34 @@ class DemoBackend implements LocalBackend {
         ..._dashboard(fixtures.capsules.indexOf(name), name),
         'source_id': name,
         'revision': 1,
-        'script': {'code': 'return {};', 'tests': ''},
+        'manifest': {'tools': <String, dynamic>{}},
+        'files': {'capsule.json': '{"tools":{}}', 'index.js': 'export default () => ({});'},
       });
     }
     if (request.url.pathSegments case ['api', 'capsules', final id, 'permissions'] when method == 'PUT') {
-      final pod = _pods.firstWhere((p) => p['id'] == id);
-      if (pod['revision'] != body()['revision']) return reply({'error': 'Capsule changed'}, 409);
+      final card = _capsuleCards.firstWhere((p) => p['id'] == id);
+      if (card['revision'] != body()['revision']) return reply({'error': 'Capsule changed'}, 409);
       final input = body();
-      pod['revision'] = (pod['revision'] as int) + 1;
-      if (input['browser'] case bool granted) pod['browser'] = granted;
-      if (input['refresh'] case bool granted) pod['refresh'] = granted;
+      card['revision'] = (card['revision'] as int) + 1;
+      if (input['browser'] case bool granted) card['browser'] = granted;
+      if (input['refresh'] case bool granted) card['refresh'] = granted;
       return reply({});
     }
     if (request.url.pathSegments case ['api', 'capsules', 'sales', final action]
         when scenario.startsWith('capsules.refresh.')) {
-      final pod = capsuleRefresh.summary;
+      final card = capsuleRefresh.summary;
       if (action == 'refresh') {
         final revision = method == 'POST'
             ? body()['revision']
             : int.parse(request.url.queryParameters['revision']!);
-        if (revision != pod['revision']) return reply({'error': 'Capsule changed'}, 409);
-        if (pod['refresh'] != true) return reply({'error': 'Refresh not granted'}, 403);
+        if (revision != card['revision']) return reply({'error': 'Capsule changed'}, 409);
+        if (card['refresh'] != true) return reply({'error': 'Refresh not granted'}, 403);
         return reply(method == 'POST' ? capsuleRefresh.start() : capsuleRefresh.read());
       }
       if (action == 'browser') {
         if (method == 'GET') return reply(capsuleRefresh.bundle());
         return reply({
-          'revision': pod['revision'],
+          'revision': card['revision'],
           'response': {
             'status': 200,
             'content_type': 'application/json',
@@ -1176,10 +1178,10 @@ class DemoBackend implements LocalBackend {
       }
     }
     if (request.url.pathSegments case ['api', 'capsules', final id, 'run'] when method == 'POST') {
-      if (!_pods.any((pod) => pod['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
+      if (!_capsuleCards.any((card) => card['id'] == id)) return reply({'error': 'Unknown capsule'}, 404);
       final input = body();
       final fields = input['fields'] as Map;
-      final revision = _pods.firstWhere((p) => p['id'] == id)['revision'];
+      final revision = _capsuleCards.firstWhere((p) => p['id'] == id)['revision'];
       if (input['revision'] != revision) return reply({'error': 'Capsule changed'}, 409);
       var count = int.tryParse(fields['count'] as String? ?? '') ?? 3;
       if (fields.isNotEmpty) {
@@ -1197,7 +1199,37 @@ class DemoBackend implements LocalBackend {
 <button name="action" value="subtract">Subtract</button></form>''',
       });
     }
-    if (path == '/api/conversations/page') return reply({}, 404);
+    if (method == 'GET') {
+      final segments = request.url.pathSegments;
+      if (path.startsWith('/api/projects/') && segments.length >= 3) {
+        final id = segments[2];
+        final project = projects.where((p) => p['id'] == id).firstOrNull;
+        if (project == null) return reply({}, 404);
+        if (segments.length == 3) return reply(project);
+        if (segments.length == 4 && segments.last == 'conversation-count') {
+          return reply(summaries.where((c) => c['project'] == id).length);
+        }
+      }
+      if (path == '/api/projects' || path == '/api/conversations/page') {
+        final params = request.url.queryParameters;
+        final directory = path == '/api/projects';
+        final scope = params['project'];
+        final limit = int.tryParse(params['limit'] ?? (directory ? '100' : '50'));
+        final start = int.tryParse(params['cursor'] ?? '0');
+        if (limit == null || limit <= 0 || start == null || start < 0) {
+          return reply({'error': 'Invalid page'}, 400);
+        }
+        final rows = directory
+            ? projects
+            : summaries.where((c) => c['is_main'] != true && c['project'] == scope).toList();
+        return reply({
+          if (!directory && scope == null && start == 0)
+            'main': ?summaries.where((c) => c['is_main'] == true).firstOrNull,
+          'items': rows.skip(start).take(limit).toList(),
+          if (start + limit < rows.length) 'next_cursor': '${start + limit}',
+        });
+      }
+    }
     if (path == '/api/conversations/archived/count') {
       final params = request.url.queryParameters;
       final days = int.tryParse(params['days'] ?? '');
@@ -1444,7 +1476,7 @@ class DemoBackend implements LocalBackend {
         demoPolicyTools(
           ToolPolicy.fromJson(resources['/api/settings/policy'] as _Json),
           servers: (resources['/api/mcp'] as List).map((s) => McpServerInfo.fromJson(s as _Json)),
-          capsules: (resources['/api/capsules/-/library'] as List).map(PodSummary.fromJson),
+          capsules: (resources['/api/capsules/-/library'] as List).map(CapsuleSummary.fromJson),
         ),
       );
     }
@@ -1630,6 +1662,7 @@ class _DemoChat extends ChatConnection {
   final DemoBackend store;
   final _stream = StreamController<CoreEvent>.broadcast();
   String? id;
+  String? _project;
   int _turn = 0;
   @override
   Stream<CoreEvent> get events => _stream.stream;
@@ -1658,10 +1691,12 @@ class _DemoChat extends ChatConnection {
   void open(String? id, {String? project, required int requestId, ModelSelection? selection}) {
     _turn++;
     this.id = id;
+    _project = project;
     _stream.add(
       Opened(
         id,
         List.of(store.history[id] ?? []),
+        resultSeq: store.resultSequences[id] ?? 0,
         goal: store.goals[id],
         itemStart: store.scenario == 'chat.history' && id == 'demo' ? 100 : 0,
         turnStart: store.scenario == 'chat.history' && id == 'demo' ? 50 : 0,
@@ -1733,11 +1768,12 @@ class _DemoChat extends ChatConnection {
     if (id == null) {
       id = 'demo-${++store.nextId}';
       final summary = store.summary(id!, text);
+      if (_project != null) summary['project'] = _project;
       store.summaries.insert(0, summary);
       _stream.add(Created(ConversationSummary.fromJson(summary)));
     }
     final items = store.history[id!] ??= [];
-    items.add(UserItem(text));
+    items.add(UserItem(text, attachments: attachments));
     unawaited(_answer(text, items, ++_turn));
   }
 
@@ -1768,10 +1804,13 @@ class _DemoChat extends ChatConnection {
     _stream
       ..add(const AssistantStart())
       ..add(AssistantDelta(answer))
-      ..add(const TurnDone());
+      ..add(TurnDone(resultSeq: _completeTurn()));
   }
 
+  int _completeTurn() => store.resultSequences.update(id!, (seq) => seq + 1, ifAbsent: () => 1);
+
   void _resolve(RequestState state) {
+    if (id == null) return;
     _turn++;
     final items = store.history[id] ?? [];
     final index = items.indexWhere((item) => item is RequestItem && item.state is RequestPending);
@@ -1781,7 +1820,7 @@ class _DemoChat extends ChatConnection {
       _stream.add(RequestUpdated(item.id, state));
     }
     if (id == 'demo') store.running = false;
-    _stream.add(TurnDone(stopped: state is RequestCancelled));
+    _stream.add(TurnDone(resultSeq: _completeTurn(), stopped: state is RequestCancelled));
   }
 
   @override

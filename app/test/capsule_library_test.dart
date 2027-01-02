@@ -12,9 +12,9 @@ import 'package:unum_app/src/session.dart';
 class _LibraryApi implements CoreApi {
   @override
   Future<CapsulePage> capsulePage({String q = '', String? cursor, String? id}) async => CapsulePage(const [
-    PodSummary('view', 'Clock', 4, hasView: true),
-    PodSummary('tool', 'Report', 3, tools: ['run']),
-    PodSummary('blocked', 'Budget', 2, hasView: true, runAllowed: false),
+    CapsuleSummary('view', 'Clock', 4, hasView: true),
+    CapsuleSummary('tool', 'Report', 3, tools: ['run']),
+    CapsuleSummary('blocked', 'Budget', 2, hasView: true, runAllowed: false),
   ]);
   @override
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected ${invocation.memberName}');

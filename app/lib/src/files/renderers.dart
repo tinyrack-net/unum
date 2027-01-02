@@ -16,7 +16,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../chat/chat_markdown.dart';
 import '../l10n/localization.dart';
-import '../pages/pod_browser.dart' show StaticHtmlSurface;
+import '../pages/capsule_browser.dart' show StaticHtmlSurface;
 import 'static_html.dart';
 import 'documents.dart';
 import 'picture_gestures.dart';

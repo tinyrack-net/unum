@@ -52,6 +52,10 @@ class _Api implements CoreApi {
       EnvInfo.fromJson({
         'name': name,
         'state': 'connected',
+        'mcp_config': true,
+        'mcp_servers': [
+          {'name': '$name-server', 'transport': 'stdio', 'state': 'ready', 'tools': 1},
+        ],
         'mcp_tools': {
           '$name-server': ['read'],
         },

@@ -15,7 +15,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../text_roles.dart';
-import '../pages/pod_browser.dart' show StaticHtmlSurface;
+import '../pages/capsule_browser.dart' show StaticHtmlSurface;
 import 'blend_thumbnail.dart';
 import 'static_html.dart';
 import 'documents.dart';

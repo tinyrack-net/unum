@@ -89,7 +89,7 @@ final _reads = RegExp(r'_(list|read|search|get|tree|history|info|tabs|now)$');
 List<Map<String, dynamic>> demoPolicyTools(
   ToolPolicy policy, {
   Iterable<McpServerInfo> servers = const [],
-  Iterable<PodSummary> capsules = const [],
+  Iterable<CapsuleSummary> capsules = const [],
 }) {
   Map<String, dynamic> tool(String key, String group, {String description = '', bool readOnly = false}) {
     final rules = policy.rules;

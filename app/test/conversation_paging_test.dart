@@ -57,11 +57,13 @@ class _Session extends AppSession {
               if (first) 'next_cursor': cursor,
             });
           }
-          return reply([
-            for (var i = 0; i < extraProjects; i++)
-              {'id': 'other$i', 'name': 'Other $i', 'env': 'box', 'path': '/tmp'},
-            {'id': project, 'name': 'Workspace', 'env': 'box', 'path': '/tmp'},
-          ]);
+          return reply({
+            'items': [
+              for (var i = 0; i < extraProjects; i++)
+                {'id': 'other$i', 'name': 'Other $i', 'env': 'box', 'path': '/tmp'},
+              {'id': project, 'name': 'Workspace', 'env': 'box', 'path': '/tmp'},
+            ],
+          });
         case '/api/envs':
           return reply([]);
         case '/api/schedules/unread':
@@ -69,8 +71,6 @@ class _Session extends AppSession {
         case '/api/projects/$project/conversation-count':
           expect(request.method, 'GET');
           return reply(folder.length);
-        case '/api/conversations':
-          return reply([...global, ...folder].map(row).toList());
         case '/api/conversations/page':
           if (pageError != null) return reply({}, pageError!);
           final params = uri.queryParameters;
@@ -362,27 +362,28 @@ void main() {
     expect(s.ids(project), ['p0', 'p2']);
     expect(s.ids(null), ['g1', 'g2']);
   });
-  test('old servers revalidate the full list for an unknown file target', () async {
+  test('a missing page never downgrades counts or direct links', () async {
     s.pageError = 404;
     await s.refreshConversations();
     s.folder.add('p6');
     expect(await s.freshProjectCount(project), 6);
-    expect(s.requests.last.path, '/api/conversations');
+    expect(s.requests.last.path, '/api/projects/$project/conversation-count');
     expect(await s.ensureConversation('p6'), isTrue);
     expect(await s.ensureConversation('archived'), isFalse);
-    expect(s.requests.where((u) => u.path.endsWith('/summary')), isEmpty);
+    expect(s.requests.where((u) => u.path.endsWith('/summary')), hasLength(2));
   });
-  test('only page 404 falls back to legacy all-scope listing', () async {
-    s.pageError = 403;
-    await s.refreshConversations();
-    expect(s.conversationError, isNotNull);
-    expect(s.conversations, isNull);
-    s.pageError = 404;
-    await s.refreshConversations();
-    expect(s.conversations, hasLength(8));
-    expect(s.hasMoreConversations(project), isFalse);
-    expect(s.requests.where((u) => u.path == '/api/conversations'), hasLength(1));
-  });
+  for (final status in [403, 404]) {
+    test('page $status keeps the last good window and never fetches all scopes', () async {
+      await s.refreshConversations();
+      final rows = s.conversations;
+      s.pageError = status;
+      await s.refreshConversations();
+      expect(s.conversationError, isNotNull);
+      expect(s.conversations, same(rows));
+      expect(s.hasMoreConversations(null), isTrue);
+      expect(s.requests.where((u) => u.path == '/api/conversations'), isEmpty);
+    });
+  }
   for (final mobile in [false, true]) {
     testWidgets('cold sidebar shows project spinner without loading chats (mobile: $mobile)', (t) async {
       t.view.devicePixelRatio = 1;
