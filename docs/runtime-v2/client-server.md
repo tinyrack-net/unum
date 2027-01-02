@@ -1,55 +1,10 @@
-# Runtime V2: one PostgreSQL database and stateless capsules
+# PostgreSQL deployment and recovery
 
-## Deployment contract
+Use the [installation and backup procedure](../../README.md#storage-options).
+The server expects one database with three SQLx histories. The schema names
+are not security principals. Preserve the external Vault key and object store
+with the database. Never expose a database connection to capsule code.
 
-One server process, one `DATABASE_URL`, one ordinary database owner. Provide a dedicated empty PostgreSQL database. Do not give the application superuser, `CREATEROLE` or `CREATEDB`. It needs permission to create schemas and manage objects inside its database. No privileged extension, custom database function broker, per-capsule account, key file for SQL or initialization Job is required. The bundled Compose database performs its normal first-volume user/database bootstrap. For an external database, provisioning the database itself is an infrastructure task.
-
-The driver honors the operator’s connection string. A private peer socket, isolated TCP without TLS and certificate-verified TLS are supported. Configure authenticated encryption on untrusted networks; do not weaken verification to work around a missing CA. The application does not configure network routes, a CNI or a certificate authority. See [Kubernetes](../../deploy/kubernetes/README.md) and [Compose](../../scripts/release/compose/README.md).
-
-Core uses `public`, Hub uses `unum_hub`, and Vault uses `unum_vault`. Each keeps its own SQLx ledger. These are name boundaries, **not** separate security principals. Core still uses SQLx Any with only the PostgreSQL driver, while the others use PostgreSQL-specific connections. Three bounded pools (10 + 5 + 5) pin the search path per connection. This avoids cross-schema queries from pooled sessions; users supply no additional database URLs. Tenant authorization and Vault access must be enforced by the server. Do not expose a raw SQL executor to a capsule.
-
-The Vault master key is independent of database transport. Retain the original key across restarts and restores. An empty installation may create a key on persistent storage; Kubernetes mounts a supplied key read-only. Vault migration 8 binds the key to the database and checks existing sealed records on first binding. Missing or incorrect keys must fail closed. Desktop and mobile clients do not host the server, database or Chrome. Keep envd, native consent, Connect, OIDC and notifications. The browser service is independent and optional. Files use a volume/PVC or S3-compatible store.
-
-## What survives an invocation
-
-The host owns installed source, source history, static assets, ownership, permission decisions, approved account bindings and schedule definitions. Edits use source revision and installation identity. Each backend invocation runs separately. Only explicit input, the current response stream and in-memory UI state belong to the invocation. There is no SQL, KV, data reset route, data generation, database image or guest filesystem. Unsupported storage declarations fail validation. Neither source import nor preview restores prior execution data.
-
-Refresh coordination and status live only in the running server, not in PostgreSQL. A restart forgets the last check, its interval and sign-in URL. A view must request the data it needs. No refresh payload is supplied implicitly to another call. Deletion cancels a pending run and prevents its completion from restoring stale status. Normal user-authorized external operations can still have durable effects. Never replay an uncertain write automatically. The opaque guest sandbox and host permission checks remain essential even when there is no storage API.
-
-The 17 editable resource controls and 57 technical boundaries exclude the capsule database and KV limits. The file and network budgets, tool permissions, revision fences, streaming limits, approval and cancellation paths remain. Radar fetches fresh items, the ledger recalculates explicit input, and Websearch repeats provider reads for repeated requests.
-
-## Migration behavior
-
-Core chooses an atomic migration plan under a transaction-scoped advisory lock. Fresh installs substitute the stateless source tables for the obsolete storage chain, omit the refresh results table and use the portable search migration. SQLx records the checksum of what was actually executed. On reopen it validates the selected history, including the published legacy variants. Migration 34 uses ordinary search text and a partial index without requiring `pg_trgm`; an existing trigram index is not removed. Search still uses LIKE. Historical SQL files remain unchanged.
-
-Migration 67 is not the unpublished role-based draft. A database already initialized by that draft must not be pointed at this build. An old nonempty capsule image, KV, feed state or parked data blocks startup rather than being silently destroyed. Retiring those values requires a reviewed offline copy. Capsule executable definitions are not automatically rewritten into stateless apps. Audit them before re-enabling unattended execution. Do not reset non-capsule data or confuse Connect registration generations with removed capsule write generations.
-
-## Offline transition from three existing databases
-
-This is a migration runbook, not an instruction to apply it to a live service. Normal startup never searches for other databases. Do not attach only the old Core database: empty Hub and Vault schemas would not contain existing identities.
-
-1. Identify the authoritative Core, Hub, Vault and file backends, versions, owners, extensions, key custody and object prefixes. Check for mismatched or previously unpublished ledgers. Inventory capsule-owned data separately from app definitions, grants, conversations, credentials and user files. Obtain explicit approval before discarding any legacy capsule data. Suspend automated image changes for the approved maintenance window.
-2. Stop all writers, including schedulers. Obtain and verify restorable database backups, a matching file snapshot and the original Vault key through the secret manager. Keep the original deployments and volumes untouched. Record counts, sequence state and migration checksums without logging private content.
-3. Restore into a separate empty target under one restricted owner. Restore Core into `public`. On offline staging copies only, rename the Hub and Vault source schemas to `unum_hub` and `unum_vault`. Use schema-aware dumps, not textual SQL replacement. Restore without importing old owners or ACLs. Preserve each `_sqlx_migrations` table. Check for extensions and objects not owned by the application; provision or exclude optional indexes on the staging copy only after review.
-4. Before starting the new binary, compare all source relations, sequences and ledgers with the target. If authorized, retire only the approved obsolete capsule payloads on the staging copy and verify the inventory again. Do not change the originals. Use the same key and a matching isolated copy of the object store. Prevent external actions and side effects during verification.
-5. Start one instance, verify all three ledgers, restart and check sessions, conversations, account boundaries, files, environment connections, Vault decryption, Connect registration, notifications, OIDC and admin permissions. Verify missing-key refusal and no storage APIs on synthetic fixtures only. Keep writes disabled until checks pass. On mismatch, stop and revert the connection, image, key and object store together. After accepting new writes, reconcile them before reverting; a blind rollback would lose data.
-6. Switch only after authorization. Retain the originals and backups until a separate retention decision. The existing release draft predates this architecture and must not be published as this build.
-
-## Reproducing the isolated checks
-
-- `tools/pg-capsule-fixture/workspace.py` supplies test-only databases to the Rust suites. Only the allocator creates databases. The server runs as a normal owner. `server.py` verifies the health endpoints, independent ledgers and the absence of storage tables.
-- `tools/pg-capsule-fixture/cutover_check.py --root <pg18-usr> --server <binary>` uses synthetic private clusters and the historical migration files from Git. It does not accept deployment DSNs. Check the reported source revision. It covers the 65/3/7 history and preserves existing data; it does not authorize an operational cutover.
-- `app/tool/capsule_storage.py` exercises the real iframe bridge and the native shell template in Chromium. `scripts/ui/pods.py` checks independent views against a server. `scripts/verify.py test --profile external` is destructive only inside a newly reserved test stack. It checks one-database backup/restore, interrupted work, WAL recovery and attachment consistency with Moto. Never use an existing deployment for these scenarios.
-
-## Local acceptance record (uncommitted, based on 135940d)
-
-- PostgreSQL 18.7 in a private Linux fixture: 892 Rust tests passed, 47 ignored, formatting and Clippy clean. Five targeted upgrade scenarios passed in separate ordinary-owner databases. The external harness ran 35 checks against private PostgreSQL. Accounts, mock OIDC and synthetic Websearch passed (20 requests and 32 closed page targets). No live search or model traffic was required.
-- The three-source rehearsal compared 52 tables/sequences and 75 existing migration checksums, then started the target twice. Session, conversation, environment and Vault checks passed with final Core/Hub/Vault ledgers at 67/3/8. All three originals compared unchanged. A separate negative migration test refused a populated legacy capsule and preserved its contents and prior version.
-- `stack-9b24afed9c`: Compose with local objects and Moto S3 passed the Radar UI, fresh calls, attachment and restart checks. The kind namespaces `pvc-510243d2` (plain TCP, browser disabled) and `s3-510243d2` (verified TLS, browser enabled) passed ordinary-owner startup, 32 KiB attachment, session and restart checks. Neither database had a refresh result table. The running host reported success before restart and idle without prior timings afterwards. These runs preceded the final account suspension race fix. The kind node was stopped; kindnet does not prove policy enforcement.
-- The in-memory refresh path exposed a scheduling race: subscribing to account activity in the spawned task could miss a brief suspension before its first poll. Subscription now precedes publishing the job. The cancellation test synchronizes on the sign-in save observer, not a fixed sleep. Both revocation and cancellation regressions passed in the full workspace.
-- `stack-dd1609166d`: server E2E `e6cf9ba355269668` passed 722 checks in 187 seconds. External `f58c148f0ee5333d` passed Core termination and single DB restore, all three ledgers, interrupted actions, account isolation and S3 round trips. The historical dummy Vault envelope was invalid after key checks were added. The fixture now seals a synthetic pair with the real format. PostgreSQL termination during an upload yielded a sanitized 500, WAL redo, no orphan and successful new writes. Invalid uploads retained HTTP 400.
-- Windows: Flutter analyze and UI strict passed; 1,931 Flutter tests passed, four skipped. Python discovery: 251 passed and 22 skipped, with PG cases exercised separately. Release web and Windows x64 builds succeeded. The Windows bundle verifier matched envd and only `unum.exe` and `envd.exe` were present as executables. Chromium exercised both the iframe and native shell template. The ledger and refresh walkthroughs passed at mobile and desktop sizes in both themes. The standalone module run `954bd2b7f5d1e35c` passed browser 70/70 and Vault 10/10.
-
-- All 18 distinct web suites passed across `5cabc1a58c8526eb` (16), `20a7cf7672cf7981` (context) and `e6cf9ba355269668` (motion). History seeding and reattachment now bound the wait for the existing turn without re-submitting a message. Queue and MCP refresh also passed (`35479d191582490c`).
-
-This is local evidence only. It does not cover installed mobile WebViews, signed installers, hosted CI, live cloud storage or an operational migration. No deployment or release change was made.
+For installations predating the baseline, stop before rollout and follow the
+[offline checks](../../tools/rebaseline/README.md). Version numbers alone do
+not establish schema equivalence. Never apply an earlier binary to a new ledger.
