@@ -5,7 +5,7 @@ hosts the web app; desktop and mobile connect to the same URL. JavaScript runs
 in disposable workers. Shell and local files require explicit environment pairing.
 
 **Existing installations:** do not start this build on pre-baseline data.
-Review the [offline transition](tools/rebaseline/README.md) on an isolated restore
+Review the [offline transition](https://github.com/tinyrack-net/unum/blob/e02b90f1f8bfdf73e56f8b78edb3013e573e95e9/tools/rebaseline/README.md) on an isolated restore
 before approving a cutover. Use matching app and server protocols.
 
 ## Install
@@ -43,7 +43,7 @@ Shell access requires [explicit environment pairing](#environments).
 
 ### Storage options
 
-For an existing deployment, review the [offline transition checks](tools/rebaseline/README.md) and rehearse on an isolated copy first.
+For deployments predating the baseline, review the [offline transition checks](https://github.com/tinyrack-net/unum/blob/e02b90f1f8bfdf73e56f8b78edb3013e573e95e9/tools/rebaseline/README.md) and rehearse on an isolated copy first.
 
 Run one server replica. The default Compose stack includes PostgreSQL 18.7
 without a profile. It accepts peer-authenticated connections over a private

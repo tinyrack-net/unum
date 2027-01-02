@@ -158,23 +158,7 @@ impl App {
     }
 }
 
-// Offline restore checks receive only the original agent_profiles strings from
-// the caller's locked snapshot. Never initialize Tokio, configuration, storage,
-// or background services here. Serde errors can contain private user input.
-fn check_restored_data() -> Result<()> {
-    let rows: Vec<String> = serde_json::from_reader(std::io::stdin().lock())
-        .map_err(|_| anyhow::anyhow!("invalid restore check input"))?;
-    for raw in &rows {
-        Store::decode_agents(raw).map_err(|_| anyhow::anyhow!("invalid agent_profiles"))?;
-    }
-    println!("agent_profiles ok: {}", rows.len());
-    Ok(())
-}
-
 fn main() -> Result<()> {
-    if std::env::args_os().skip(1).eq(["--check-restored-data"]) {
-        return check_restored_data();
-    }
     if std::env::args_os().skip(1).eq(["runtime"]) {
         return unum_runtime::worker();
     }

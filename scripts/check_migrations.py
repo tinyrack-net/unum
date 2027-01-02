@@ -5,9 +5,7 @@ The candidate is the working tree, including untracked migrations. No database,
 index writes, network access or fixture code is required.
 """
 import argparse
-import hashlib
 from io import BytesIO
-import json
 import os
 from pathlib import Path
 import re
@@ -15,11 +13,7 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = {'public': 'core', 'unum_hub': 'env-hub', 'unum_vault': 'vault'}
-DIRECTORIES = tuple(f'crates/{crate}/migrations' for crate in SCHEMAS.values())
-# The only approved replacement of the old postgres/ histories.
-PRE_BASELINE = 'd5bf38147751c2e713e60506c000d94b45c605f9'
-VERSION_BUMP = 'a64181748c7bc5050890bf5cbfa693152c193ab3'
+DIRECTORIES = tuple(f'crates/{crate}/migrations' for crate in ('core', 'env-hub', 'vault'))
 BASELINE = '0001_baseline.sql'
 
 
@@ -32,12 +26,6 @@ def git(*args, data=None):
 
 def previous(base):
     commit = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').decode().strip()
-    if commit == PRE_BASELINE:
-        return None
-    if commit == VERSION_BUMP:
-        # The release bot advanced the manifests before the baseline landed.
-        git('diff', '--exit-code', '--quiet', PRE_BASELINE, commit, '--', *DIRECTORIES, 'crates/core/compat')
-        return None
     # Read committed bytes directly. A checkout filter or line-ending change
     # must not conceal a different SQLx checksum on the runner.
     entries = git('ls-tree', '-rz', commit, '--', *DIRECTORIES)
@@ -96,23 +84,9 @@ def versions(files, directory):
     return result
 
 
-def check_transition(files, contract):
-    # SQLx hashes raw bytes, including CRLF and the final newline. Match exactly
-    # the three ledger entries the offline tool would install, not just names.
-    expected = {
-        schema: [[1, 'baseline', hashlib.sha384(files[f'crates/{crate}/migrations/{BASELINE}']).hexdigest(), True]]
-        for schema, crate in SCHEMAS.items()
-    }
-    if (not isinstance(contract, dict) or contract.get('revision') != PRE_BASELINE
-            or contract.get('target') != expected):
-        raise ValueError('Baseline SQL bytes or revision differ from tools/rebaseline/contract.json')
-
-
 def check(old, new):
     for directory in DIRECTORIES:
         current = versions(new, directory)
-        if old is None:
-            continue
         prior = versions(old, directory)
         for path in prior.values():
             if new.get(path) != old[path]:
@@ -121,10 +95,6 @@ def check(old, new):
         for version in current.keys() - prior.keys():
             if version <= last:
                 raise ValueError(f'Migration must follow version {last}: {current[version]}')
-
-    if old is None:
-        check_transition(new, json.loads((ROOT / 'tools/rebaseline/contract.json').read_bytes()))
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

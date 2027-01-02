@@ -12,14 +12,6 @@ class Plan(unittest.TestCase):
         self.assertIn('flutter:session_contract', select(['app/lib/src/session/authentication.dart']))
         self.assertIn('flutter:capsule_library', select(['app/lib/src/pages/capsule_viewer.dart']))
 
-    def test_transition_scope_selects_only_synthetic_rehearsals(self):
-        self.assertEqual(set(select(['tools/rebaseline/objects.py'])), {'scripts', 'external', 'rebaseline'})
-        self.assertEqual(select(['tools/rebaseline/README.md']), [])
-        self.assertEqual(list(commands(['rebaseline'], False)), [
-            ('.', ['uv', 'run', '-q', 'tools/rebaseline/run.py', 'test']),
-            ('.', ['uv', 'run', '-q', 'tools/rebaseline/test_objects.py']),
-        ])
-
     def test_provider_editor(self):
         tasks = select(["app/lib/src/pages/provider_dialog.dart"])
         for task in ("capture:model.create", "capture:model.edit", "flutter:provider_submission", "ui-flows-phone"):

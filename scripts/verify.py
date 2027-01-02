@@ -238,8 +238,6 @@ def _rules(files):
             else:
                 tasks.add("flutter:all")
                 tasks.add("capture:chat.new")
-        elif f.startswith('tools/rebaseline/'):
-            tasks.update(['scripts', 'rebaseline', 'external'])
         elif f.startswith("crates/"):
             crate = p.parts[1]
             tasks.add("rust:" + PACKAGES.get(crate, "all"))
@@ -427,7 +425,7 @@ def commands(tasks, check, *, local=False, transport="container"):
         tasks = [
             t
             for t in tasks
-            if t.startswith("capture:") or t in ("scripts", "external", "l10n", "surfaces", "accounts", "workflows", "compose", "mock-contract", "rebaseline")
+            if t.startswith("capture:") or t in ("scripts", "external", "l10n", "surfaces", "accounts", "workflows", "compose", "mock-contract")
         ]
     if "full" in tasks:
         tasks = sorted((set(tasks) - {"full"}) | {"dart", "scripts", "rust:all", "compose"})
@@ -526,7 +524,7 @@ def commands(tasks, check, *, local=False, transport="container"):
             captures.append(arg)
         elif t.split("*")[0] in (SUITES | {"mock-envd"}) and re.fullmatch(r"[\w-]+(?:\*[1-9]\d*)?", t):
             suites.append(t)
-        elif t not in ("surfaces", "scripts", "dart", "compose", "l10n", "workflows", "accounts", "renderer", "mock-contract", "rebaseline"):
+        elif t not in ("surfaces", "scripts", "dart", "compose", "l10n", "workflows", "accounts", "renderer", "mock-contract"):
             raise SystemExit("Unknown target: " + t)
     if check:
         return
@@ -539,10 +537,6 @@ def commands(tasks, check, *, local=False, transport="container"):
     if tests or "flutter:all" in tasks:
         no_pub = ["--no-pub"] if analyze else []
         yield "app", ["flutter", "test", *sorted(set(tests)), *no_pub]
-    if 'rebaseline' in tasks:
-        # Local rehearsals can never select a service or an apply command.
-        yield '.', ['uv', 'run', '-q', 'tools/rebaseline/run.py', 'test']
-        yield '.', ['uv', 'run', '-q', 'tools/rebaseline/test_objects.py']
     if 'renderer' in tasks:
         yield '.', ['uv', 'run', '-q', 'scripts/ui/renderer_gate.py']
     if captures or "surfaces" in tasks:
@@ -595,7 +589,7 @@ def main():
     if args.full and not args.with_docker and not args.plan:
         parser.error('--full includes container and native application checks; confirm with --full --with-docker or use --profile native')
     transport = 'container' if args.full or args.with_docker or args.profile in ('release', 'external', 'container') else 'native'
-    if args.targets and args.mode == 'check' and any(t.split('*')[0] in (SUITES | {'mock-envd', 'mock-contract', 'renderer', 'accounts', 'surfaces', 'rebaseline'}) for t in args.targets):
+    if args.targets and args.mode == 'check' and any(t.split('*')[0] in (SUITES | {'mock-envd', 'mock-contract', 'renderer', 'accounts', 'surfaces'}) for t in args.targets):
         parser.error('use test rather than check to run integration suites')
     if args.iterate and (args.targets or args.quick or args.full or args.with_docker or args.mode != 'test'):
         parser.error('--iterate only applies to automatic local tests')
@@ -679,8 +673,6 @@ def main():
         if 'full' in tasks:
             print('Full container regression includes Flutter, renderer and host-native checks;',
                   'external included.' if 'external' in tasks else 'external is separate.')
-        if 'rebaseline' in tasks and args.mode == 'test':
-            print('Resources rebaseline: synthetic PostgreSQL 18.7+ with pg_trgm, Moto S3, pinned Git history')
         if 'renderer' in tasks and args.mode == 'test':
             print('Resources renderer: isolated local Chromium; no web build or Docker')
         for suite in sorted(suites.difference(foreign)):

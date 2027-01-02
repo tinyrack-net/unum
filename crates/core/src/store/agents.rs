@@ -202,7 +202,7 @@ impl Store {
         self.agent_snapshot().await?.as_deref().map(Self::decode_agents).transpose()
     }
 
-    pub(crate) fn decode_agents(raw: &str) -> Result<AgentProfiles> {
+    fn decode_agents(raw: &str) -> Result<AgentProfiles> {
         let mut profiles = serde_json::from_str(raw)?;
         validate(&profiles)?;
         normalize(&mut profiles);

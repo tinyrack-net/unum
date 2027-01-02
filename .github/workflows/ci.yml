@@ -81,7 +81,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          fetch-depth: 0 # rebaseline reads the exact pre-transition Git blobs
       - run: rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -93,20 +92,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/pg-tests"
           "$RUNNER_TEMP/pg-tests/bin/pip" install --only-binary=:all: 'psycopg[binary]==3.3.11' 'websockets>=15' cryptography
           echo "$RUNNER_TEMP/pg-tests/bin" >> "$GITHUB_PATH"
-          # Use only a complete PG18 installation. The original 0034 migration
-          # installs trusted pg_trgm as the ordinary owner in a private cluster.
           test "$(id -u)" != 0
           complete() {
             local root=$1 tool version
-            for tool in postgres initdb pg_ctl pg_dump pg_restore; do
-              # Earlier pg_dump output differs from the reviewed 18.7 contract.
+            for tool in postgres initdb pg_ctl; do
               version=$(LD_LIBRARY_PATH="$root/lib/x86_64-linux-gnu" "$root/lib/postgresql/18/bin/$tool" --version) || return 1
               [[ "$version" =~ ^[^[:space:]]+\ \(PostgreSQL\)\ 18\.([0-9]+) ]] || return 1
               (( BASH_REMATCH[1] >= 7 )) || return 1
               echo "$version"
             done
-            test -s "$root/share/postgresql/18/extension/pg_trgm.control" &&
-              test -s "$root/lib/postgresql/18/lib/pg_trgm.so"
           }
           root=/usr
           if ! complete "$root"; then
@@ -137,27 +131,6 @@ jobs:
           python3 -B tools/pg-capsule-fixture/server.py --root "$UNUM_TEST_PG_ROOT" --server target/debug/unum-server
           python3 -B scripts/test_accounts.py
           python3 -B scripts/mock_oidc.py
-      - name: Rehearse portable and original PostgreSQL histories and server upgrades
-        env:
-          PRE_BASELINE: d5bf38147751c2e713e60506c000d94b45c605f9
-        run: |
-          set -euo pipefail
-          new="$GITHUB_WORKSPACE/target/debug/unum-server"
-          # The sandbox inherits this path for the extracted libpq and liburing.
-          export LD_LIBRARY_PATH="$UNUM_TEST_PG_ROOT/lib/x86_64-linux-gnu"
-          export UNUM_REBASELINE_SERVER="$new"
-          python3 -B tools/rebaseline/run.py test
-          python3 -B tools/rebaseline/test_preflight.py "$new"
-          # Keep Cargo fingerprints separate even when Git archive mtimes predate CI caches.
-          old="$RUNNER_TEMP/pre-baseline"
-          mkdir "$old"
-          git --no-replace-objects archive "$PRE_BASELINE" | tar -x -C "$old"
-          (cd "$old" && cargo build --locked -p unum-core --bin unum-server --target-dir "$old/target")
-          python3 -B tools/rebaseline/binaries.py "$old/target/debug/unum-server" "$new"
-          # Exercise the same standalone CLIs and conditional S3 writes over loopback.
-          python3 -m pip install --only-binary=:all: 'moto[server]==5.2.7' 'boto3==1.45.11'
-          python3 -B tools/rebaseline/test_objects.py Objects.test_reject_foreign_legacy Objects.test_failures Objects.test_tombstone_and_missing_thumbnail
-          python3 -B tools/rebaseline/test_s3_http.py "$old/target/debug/unum-server" "$new"
       - name: Verify data upgrades on PostgreSQL
         run: scripts/test-migrations
 
