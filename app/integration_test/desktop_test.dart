@@ -25,7 +25,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'resource_sync.dart';
 import 'page_turns.dart';
 import 'capsule_native.dart';
-import 'desktop_capture.dart';
 
 // From --dart-define (flutter test) or the environment (the prebuilt bundle
 // run by scripts/test.sh, so stacks share one build).
@@ -144,7 +143,6 @@ void main() {
     for (final label in ['Keep running in the tray', 'Start when I sign in', 'Use this computer']) {
       expect(find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == label), findsOneWidget);
     }
-    await checkDesktopCapture(t, base, token);
     expect(find.text('Add folder'), findsNothing);
     final toggle = find.byWidgetPredicate((w) => w is TRSwitch && w.semanticLabel == 'Use this computer');
     await t.ensureVisible(toggle);

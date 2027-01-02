@@ -52,6 +52,7 @@ void main() {
             RepaintBoundary(
               key: key,
               child: MaterialApp(
+                debugShowCheckedModeBanner: false,
                 localizationsDelegates: appDelegates,
                 theme: dark ? TinyrackTheme.dark() : TinyrackTheme.light(),
                 home: child,
@@ -88,7 +89,7 @@ void main() {
           expect(find.text(l.thisUseThisComputer), findsWidgets);
           expect(session.device.computer!.enabled, isFalse);
         }
-      });
+      }, variant: TargetPlatformVariant.only(width < 600 ? TargetPlatform.android : TargetPlatform.windows));
     }
   }
 }

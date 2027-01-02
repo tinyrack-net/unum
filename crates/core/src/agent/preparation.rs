@@ -25,7 +25,7 @@ pub(super) async fn manifest(
         crate::runtime::remove_worker_outputs(&mut runtime);
     }
     specs.extend(runtime);
-    let capture = turn.capture_renderer().is_some();
+    let capture = turn.browsers.configured();
     if turn.browsers.configured() {
         specs.extend(crate::browser::specs_for_wait(turn.runtime.control.policy().browser_wait_seconds));
     }

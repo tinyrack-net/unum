@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryMouseButton;
-import 'package:flutter/services.dart' show LogicalKeyboardKey, MethodChannel;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_flutter/lucide_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -151,11 +151,8 @@ void main() {
     expect(image, findsOneWidget);
   });
 
-  testWidgets('grouped HTML cards opt into static previews independently', (t) async {
-    const channel = MethodChannel('net.tinyrack.unum/capsule-capture');
-    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => false);
-    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
-    final session = _Session();
+  testWidgets('HTML cards request server thumbnails and never render originals on failure', (t) async {
+    final session = _ImageSession();
     addTearDown(session.dispose);
     await t.pumpWidget(
       _app(
@@ -170,11 +167,9 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(t.widgetList<FileThumbnail>(find.byType(FileThumbnail)).map((tile) => tile.renderHtml), [
-      true,
-      false,
-      true,
-    ]);
+    expect(session.api.thumbnails, 2);
+    expect(session.api.reads, isNot(contains('x')));
+    expect(session.api.reads, isNot(contains('y')));
   });
 
   testWidgets('local files survive failure; a late index preserves selection and is reused', (t) async {

@@ -21,9 +21,6 @@ use crate::{
     policy::{self, Decision, Policy},
 };
 
-mod capture;
-pub(crate) use capture::{CaptureTarget, MAX_CAPTURE_BYTES};
-
 /// How long a device may take to answer (a location fix can be slow).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -36,7 +33,6 @@ struct Conn {
     update_host: Option<String>,
     tools: Vec<DeviceTool>,
     tx: mpsc::Sender<CoreToDevice>,
-    capture: capture::Offer,
     pending: HashMap<Uuid, oneshot::Sender<(bool, String)>>,
 }
 
@@ -67,8 +63,7 @@ impl Registry {
         rows
     }
     fn disconnect(&mut self, owner: Uuid, id: Uuid) {
-        if let Some(mut c) = self.conns.remove(&(owner, id)) {
-            c.cancel_capture();
+        if let Some(c) = self.conns.remove(&(owner, id)) {
             for (_, tx) in c.pending {
                 let _ = tx.send((false, "the device went offline".into()));
             }
@@ -136,7 +131,6 @@ impl Devices {
                 update_host: None,
                 tools,
                 tx,
-                capture: Default::default(),
                 pending: HashMap::new(),
             },
         );
@@ -457,7 +451,7 @@ mod tests {
             ])
         );
         assert!(d.call("device_location", &json!({"device":"Z"}), &policy).await.is_err());
-        d.set_tools(id, vec![tool("list")]);
+        d.set_tools(id, vec![tool("list"), tool("capture"), tool("capsule_capture"), tool("capture_start")]);
         assert_eq!(d.prepare(&policy).len(), 1);
         assert!(d.list(&policy)[1]["tools"].as_array().unwrap().is_empty());
         policy.rules.insert("device_*".into(), Decision::Deny);

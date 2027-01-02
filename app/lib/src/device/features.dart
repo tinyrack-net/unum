@@ -2,7 +2,6 @@ import 'dart:io' show Platform, exit;
 
 import 'package:flutter/foundation.dart';
 
-import 'capture.dart';
 import 'desktop.dart';
 import 'device_link.dart';
 import 'feature.dart';
@@ -34,9 +33,6 @@ class DeviceFeatures {
     } else if (!kIsWeb && Platform.isMacOS) {
       if (kReleaseMode && ThisComputer.bundled) computer = ThisComputer();
       features.addAll([MacMenuFeature(link, computer), MacLoginFeature()]);
-    }
-    if (!kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
-      features.add(CaptureFeature());
     }
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       features.add(LocationFeature());

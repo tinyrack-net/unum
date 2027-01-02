@@ -340,7 +340,7 @@ class SettingsCategoryList extends StatelessWidget {
           ],
         ),
         if (session.mobileNotifications
-            ? session.linkNotifications.value?.supported == true
+            ? session.linkNotifications.value != null
             : session.activity.alerts.supported)
           'alerts': (l.alertSettings, [l.alertEnabled, if (!session.mobileNotifications) l.alertShowTitle]),
       },
@@ -499,7 +499,7 @@ class SettingsCategoryList extends StatelessWidget {
       if (c.parent == null) c._group.label(l),
       if (c != SettingsCategory.general ||
           !session.mobileNotifications ||
-          session.linkNotifications.value?.supported == true)
+          session.linkNotifications.value != null)
         c.description(l),
       ...keywords,
     ].any(hit)) {

@@ -116,13 +116,11 @@ def _rules(files):
                     tasks.add("flutter:reduced_motion")
                 if p.name in {"action_roles.dart", "text_roles.dart"}:
                     tasks.add("flutter:product_roles")
+            if f in policy.FILE_SHELL_INPUTS or f == 'app/web/capsule_host.js':
+                tasks.update(policy.flutter('file_shell static_html'))
+                tasks.update(['desktop-linux', 'desktop-windows', 'android'])
             if f in policy.RENDERER_INPUTS:
-                tasks.update(policy.flutter('capture_renderer device_capture static_html'))
-                tasks.update(['desktop-linux', 'desktop-windows', 'android', 'renderer'])
-                if f.startswith('app/web/'):
-                    tasks.add('ui-files')
-                    if f == 'app/web/capture_renderer.js':
-                        continue
+                tasks.update(['ui-files', 'browser', 'rust:' + PACKAGES['browser-hub']])
             if f in policy.CAPTURE_HELPERS:
                 tasks.update(["flutter:demo", "capture:chat.new"])
                 continue
@@ -310,7 +308,7 @@ def _rules(files):
             ):
                 tasks.update(["browser", "vault"])
             if f == 'scripts/ui/renderer_gate.py':
-                tasks.update(['renderer', 'flutter:capture_renderer'])
+                tasks.add('renderer')
             if f == "scripts/ui/capture.py":
                 tasks.add("capture:chat.new")
             if f.startswith("scripts/ui/") and "ui-" + p.stem in SUITES:

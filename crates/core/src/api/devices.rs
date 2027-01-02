@@ -55,14 +55,10 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
         app.devices.disconnect(id);
         return;
     }
-    let devices = app.devices.clone();
     // The writer ends when the registry drops this connection (session
     // revoked, signed out); that ends the socket too.
     let mut writer = SocketTask::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if !devices.may_send_capture(id, &msg) {
-                continue;
-            }
             let Ok(text) = serde_json::to_string(&msg) else { continue };
             if sink.send(Message::Text(text.into())).await.is_err() {
                 break;
@@ -89,13 +85,6 @@ async fn device_session(app: AppState, session: Session, socket: WebSocket) {
             Ok(DeviceToCore::UpdateState { update_state }) => {
                 app.devices.set_update_state(id, update_state);
                 app.store.db.changed("sessions");
-            }
-            Ok(DeviceToCore::CaptureAvailable { enabled }) => app.devices.capture_available(id, enabled),
-            Ok(DeviceToCore::CaptureRequest { id: call, packet }) => {
-                app.devices.capture_request(id, call, packet)
-            }
-            Ok(DeviceToCore::CaptureResult { id: call, ok, jpeg, info }) => {
-                app.devices.capture_result(id, call, ok, jpeg, info)
             }
             Ok(DeviceToCore::Tools { tools }) => app.devices.set_tools(id, tools),
             Ok(DeviceToCore::Result { id: call, ok, output }) => app.devices.result(id, call, ok, output),

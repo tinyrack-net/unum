@@ -460,7 +460,7 @@ pub fn specs() -> Vec<ToolSpec> {
             vec![],
         ),
         (
-            "Capture a Capsule frontend in a disposable offline browser (configured Chromium or an opted-in desktop) under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Synthetic requests run independently. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
+            "Capture a Capsule frontend in a disposable offline browser on the configured Chromium server under the effective capsule and browser permissions. Supply files OR saved capsule and revision with optional changes or edits. Optional actions in order: {fill:CSS,value:text}, {select:CSS,value:optionValue}, {click:CSS}, {expectText:CSS,value:substring}. One visible target. Synthetic values only. Check action results. No live data, grants or CDN. Synthetic requests run independently. Returns screenshots and untrusted text, errors, request status and layout overflow. Default mobile, light.",
             json!({"edits":edits,"actions":actions,"capsule":capsule_id,"revision":{"type":"integer","minimum":1},"files":capsule_files,"changes":{"type":"object","minProperties":1,"additionalProperties":{"type":["string","null"]}},"requests":capsule_requests,"viewports":{"type":"array","items":{"enum":["mobile","tablet","desktop"]},"minItems":1,"maxItems":3,"uniqueItems":true},"theme":{"enum":["light","dark"]}}),
             vec![],
         ),
@@ -676,15 +676,7 @@ async fn approve(turn: &Turn<'_>, name: &str, arguments: Value) -> Result<bool> 
         arguments["capsule"] = id;
     }
     let summary = match name {
-        "capsule_capture" => {
-            let location = arguments["capture_device"]
-                .as_str()
-                .map(|name| format!(" on desktop {:?} (receives the public frontend and test actions)", name))
-                .unwrap_or_default();
-            format!(
-                "Run this Capsule revision and any listed test actions in a temporary offline browser{location} with no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model."
-            )
-        }
+        "capsule_capture" => "Run this Capsule revision and any listed test actions in a temporary offline browser on the configured Chromium server with no grants. Browser scripts may transmit data. Screenshots and diagnostics are shared with this chat and model.".to_owned(),
         "capsule_delete" => format!(
             "Permanently delete Capsule {} (revision {}), including its source and history. This cannot be undone.",
             arguments["capsule"], arguments["revision"]
@@ -851,20 +843,15 @@ pub(crate) async fn call(
             ask |= requires_approval("capsule_read", read_policy(&current, id))?;
         }
         ask |= capsules::capture::check(turn, args).await?;
-        let renderer = turn.capture_renderer().context("no unambiguous capture renderer available")?;
+        ensure!(turn.browsers.configured(), "Capsule capture requires server Chromium");
         let mut approval = approval_card(args);
-        let fields = approval.as_object_mut().context("expected capture arguments")?;
-        fields.remove("capture_device");
-        if let crate::agent::CaptureRenderer::Desktop(target) = &renderer {
-            fields.insert("capture_device".into(), json!(target.name));
-        }
         let (title, before, files) = capsules::capture::prepare(turn, args).await?;
         if ask {
             attach_review(&mut approval, &title, &before, &files, !before.is_empty());
             approve(turn, name, approval).await?;
         }
         ensure!(turn.current_policy().await? == current, "Permissions changed; request the tool again");
-        return Ok(capsules::capture::run(host, turn, args, renderer, files).await?.to_string());
+        return Ok(capsules::capture::run(host, turn, args, files).await?.to_string());
     }
     // Filter blocked IDs before publishing either listing. Ask once for the exact snapshot.
     if name == "capsule_list" {

@@ -29,6 +29,10 @@ void main() {
       'unsupported',
       'blocked',
       'unconfirmed',
+      'initial-error',
+      'retry-success',
+      'admin',
+      'server-unsupported',
       'reset',
       'desktop',
     ]) {
@@ -38,7 +42,14 @@ void main() {
         final session = AppSession.demo()
           ..config = direct
           ..stage = AppStage.ready;
+        final initialError = state == 'initial-error' || state == 'retry-success';
         final fixture = BrokerFixture(preferences: session.activity.preferences)
+          ..statusCode = initialError ? 404 : 200
+          ..reason = switch (state) {
+            'admin' => 'disabled_by_admin',
+            'server-unsupported' => 'unsupported',
+            _ => null,
+          }
           ..available = state != 'blocked'
           ..supported = state != 'unsupported'
           ..permission = state != 'denied'
@@ -66,10 +77,9 @@ void main() {
             await t.runAsync(session.activity.preferences.load);
           } else {
             await t.runAsync(push.start);
-            expect(push.supported, isNotNull);
           }
           if (state == 'unconfirmed') {
-            fixture.statusError = true;
+            fixture.statusCode = 503;
             await t.runAsync(push.refresh);
           }
           await t.pumpWidget(
@@ -97,39 +107,54 @@ void main() {
         expect(Localizations.localeOf(context).languageCode, 'ko');
         expect(Theme.of(context).brightness, dark ? Brightness.dark : Brightness.light);
         expect(push.enabled, isFalse);
-        if (['enabled', 'denied', 'unknown', 'failed', 'reset'].contains(state)) {
-          await t.tap(find.text(l.alertEnabled));
+        Future<void> tap(String label) async {
+          await t.tap(find.text(label));
           for (var i = 0; i < 5; i++) {
             await t.pump();
             await t.runAsync(() async => Future<void>.delayed(Duration.zero));
           }
           await t.pumpAndSettle();
         }
+
+        if (initialError) {
+          expect(find.text(l.alertStatusFailed), findsOneWidget);
+          expect(find.text(l.commonTryAgain), findsOneWidget);
+          expect(find.text(l.alertEnabled), findsNothing);
+          if (state == 'retry-success') {
+            fixture.statusCode = 200;
+            await tap(l.commonTryAgain);
+            expect(find.text(l.alertStatusFailed), findsNothing);
+            expect(find.text(l.commonTryAgain), findsNothing);
+            expect(fixture.actions, ['brokerAvailable', 'GET', 'brokerAvailable', 'GET']);
+            expect(push.canEnable, isTrue);
+          }
+        }
+        if (['enabled', 'denied', 'unknown', 'failed', 'reset'].contains(state)) {
+          await tap(l.alertEnabled);
+        }
         final message = switch (state) {
           'denied' => l.alertMobilePermission,
           'pending' => l.connectPushPending,
           'failed' => l.connectPushFailed,
           'unknown' || 'reset' => l.connectPushUnknown,
-          'unconfirmed' => l.alertStatusFailed,
+          'unconfirmed' || 'initial-error' => l.alertStatusFailed,
+          'unsupported' => l.alertLocalUnsupported,
+          'blocked' || 'server-unsupported' => l.alertServerUnsupported,
+          'admin' => l.alertDisabledByAdmin,
           _ => l.alertEnabled,
         };
-        final hidden = state == 'unsupported' || state == 'blocked';
-        expect(find.text(message), hidden ? findsNothing : findsOneWidget);
-        expect(find.text(l.alertSettings), hidden ? findsNothing : findsOneWidget);
+        expect(find.text(message), findsOneWidget);
+        expect(find.text(l.alertSettings), findsOneWidget);
         expect(find.text(l.alertShowTitle), desktop ? findsOneWidget : findsNothing);
-        if (!desktop) expect(push.supported, !hidden);
+        if (!desktop && !push.supported) expect(find.text(l.alertEnabled), findsNothing);
         final active = state == 'enabled';
         expect(push.enabled, active, reason: fixture.actions.join("-"));
-        expect(
-          push.registration.name,
-          ['disabled', 'denied', 'unsupported', 'blocked', 'unconfirmed', 'desktop'].contains(state)
-              ? 'inactive'
-              : state == 'enabled'
-              ? 'registered'
-              : state == 'reset'
-              ? 'unknown'
-              : state,
-        );
+        expect(push.registration.name, switch (state) {
+          'enabled' => 'registered',
+          'reset' || 'unknown' => 'unknown',
+          'pending' || 'failed' => state,
+          _ => 'inactive',
+        });
         expect(find.text(l.alertWaiting), active || desktop ? findsOneWidget : findsNothing);
         if (state == 'reset') {
           await t.tap(find.text(l.linkResetPush));
@@ -146,7 +171,7 @@ void main() {
           final image = await boundary.toImage();
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
           image.dispose();
-          final file = File('../out/captures/v156-alerts/push-$state-$theme.png');
+          final file = File('../out/captures/connect-alerts/push-$state-$theme.png');
           await file.parent.create(recursive: true);
           await file.writeAsBytes(bytes!.buffer.asUint8List());
         });

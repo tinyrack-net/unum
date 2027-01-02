@@ -15,6 +15,8 @@ import 'push_policy.dart';
 
 typedef BrokerBinding = ({String serverId, String sessionId});
 
+enum PushAvailability { checking, available, localUnsupported, disabledByAdmin, unsupported, failed }
+
 enum PushRegistration { inactive, pending, registered, failed, unknown }
 
 /// One owner per authenticated login, retained across Connect handoffs. Native
@@ -43,16 +45,16 @@ final class MobilePush extends ChangeNotifier {
 
   AppLifecycleListener? _listener;
   bool _disposed = false, _ending = false;
-  bool? _supported;
-  bool? get supported => _supported;
-  bool _statusFailed = false;
-  bool get statusFailed => _statusFailed;
+  PushAvailability _availability = PushAvailability.checking;
+  PushAvailability get availability => _availability;
+  bool get supported => _availability == PushAvailability.available;
+  bool get statusFailed => _availability == PushAvailability.failed;
   bool _permissionDenied = false;
   bool get permissionDenied => _permissionDenied;
   bool _reset = false;
   bool get canResetGrant => _reset && !enabled && !_submitting;
   bool _submitting = false;
-  bool get canEnable => supported == true && !_statusFailed && !_reset && !_submitting && !enabled;
+  bool get canEnable => supported && !_reset && !_submitting && !enabled;
   bool get enabled => _active != null && preferences.enabled;
   bool get submitting => _submitting;
   PushRegistration _registration = PushRegistration.inactive;
@@ -125,7 +127,7 @@ final class MobilePush extends ChangeNotifier {
       await fn();
     } catch (_) {
       _registration = PushRegistration.unknown;
-      _statusFailed = !_reset;
+      if (!_reset) _availability = PushAvailability.failed;
       _grant = null;
     }
     if (!_disposed && !_ending) notifyListeners();
@@ -135,15 +137,10 @@ final class MobilePush extends ChangeNotifier {
     _lastApi = _api;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'pushTapAvailable' && _foreground) await _queue(_consume);
-      if (call.method == 'brokerTokenChanged' &&
-          supported == true &&
-          !_statusFailed &&
-          enabled &&
-          !_reset &&
-          !_submitting) {
+      if (call.method == 'brokerTokenChanged' && supported && enabled && !_reset && !_submitting) {
         final previous = _active;
         await _queue(() async {
-          if (previous != _active || !enabled || _reset || _statusFailed || supported != true) return;
+          if (previous != _active || !enabled || _reset || !supported) return;
           final api = _api!;
           final status = await api.notificationsStatus();
           if (api != _api ||
@@ -168,23 +165,26 @@ final class MobilePush extends ChangeNotifier {
 
   Future<void> refresh() => _queue(() async {
     final api = _lastApi = _api!;
-    if (accountId == null ||
-        api.config.connectClient == null &&
-            (api.config.token?.isNotEmpty != true || Uri.tryParse(api.config.baseUrl)?.scheme != 'https') ||
-        api.config.connectClient != null && expected == null) {
-      _supported = false;
+    if (accountId == null || api.config.connectClient != null && expected == null) {
+      _unavailable(PushAvailability.failed);
       return;
     }
-    try {
-      if (await _native<bool>('brokerAvailable') != true) {
-        _supported = false;
-        return;
-      }
-    } catch (_) {
-      _supported = false;
+    if (api.config.connectClient == null &&
+        (api.config.token?.isNotEmpty != true || Uri.tryParse(api.config.baseUrl)?.scheme != 'https')) {
+      _unavailable(PushAvailability.localUnsupported);
       return;
+    }
+    bool local;
+    try {
+      local = await _native<bool>('brokerAvailable') == true;
+    } on MissingPluginException {
+      local = false;
     }
     if (api != _api) return;
+    if (!local) {
+      _unavailable(PushAvailability.localUnsupported);
+      return;
+    }
     // OS withdrawal must take effect locally even when a status read fails.
     final saved = (await SharedPreferences.getInstance()).getString(_marker);
     if (api != _api) return;
@@ -200,35 +200,28 @@ final class MobilePush extends ChangeNotifier {
       _permissionDenied = false;
     }
     if (api != _api) return;
-    var unavailable = false;
-    final status = await api.notificationsStatus(onUnavailable: () => unavailable = true);
+    BrokerUnavailable? reason;
+    final status = await api.notificationsStatus(onUnavailable: (value) => reason = value);
     if (api != _api) return;
-    // A disabled or unsupported endpoint hides the setting. Keep any existing
-    // consent intact: a missing endpoint is not a device-level revocation.
-    if (unavailable) {
-      _supported = false;
-      _statusFailed = false;
-      _active = null;
-      _grant = null;
-      return;
-    }
     if (status == null) {
-      _statusFailed = _supported == true;
-      _supported ??= false;
-      _grant = null;
+      // No authenticated binding: never clear the saved consent or revoke a device.
+      _unavailable(switch (reason) {
+        BrokerUnavailable.disabledByAdmin => PushAvailability.disabledByAdmin,
+        BrokerUnavailable.unsupported => PushAvailability.unsupported,
+        null => PushAvailability.failed,
+      });
       return;
     }
     if (status.accountId != accountId) {
       _active = null;
-      _supported = false;
+      _unavailable(PushAvailability.failed);
       return;
     }
     final binding = (serverId: status.serverId, sessionId: status.sessionId);
     final prior = _binding ?? expected;
     if (prior != null && prior != binding) {
       _active = null;
-      _grant = null;
-      _supported = false;
+      _unavailable(PushAvailability.failed);
       // A provider change rotates the server identity, not the direct login.
       // A QR identity or different session must never be rebound this way.
       if (expected != null ||
@@ -243,8 +236,7 @@ final class MobilePush extends ChangeNotifier {
       _registration = PushRegistration.inactive;
     }
     _binding = binding;
-    _supported = status.available;
-    _statusFailed = false;
+    _availability = status.available ? PushAvailability.available : PushAvailability.unsupported;
     if (!status.available) {
       _grant = null;
       _active = null;
@@ -285,6 +277,12 @@ final class MobilePush extends ChangeNotifier {
     if (_foreground) await _consume();
   });
 
+  void _unavailable(PushAvailability value) {
+    _availability = value;
+    _grant = null;
+    if (value != PushAvailability.failed) _active = null;
+  }
+
   void _activate(String device, int expires) {
     _active = (
       serverId: _binding!.serverId,
@@ -323,14 +321,14 @@ final class MobilePush extends ChangeNotifier {
     final api = _api;
     final granted = _grant;
     _grant = null;
-    if (api == null || supported != true || _submitting) return Future.value();
+    if (api == null || _submitting) return Future.value();
     if (!value) {
-      if (!enabled && !canResetGrant) return Future.value();
+      if (!enabled && !(supported && canResetGrant)) return Future.value();
       _active = null;
       _reset = true;
       return _queue(() => _disable(_api!, remote: true));
     }
-    if (api != granted) return Future.value();
+    if (!supported || api != granted) return Future.value();
     return _queue(() async {
       if (api == _api && canEnable) await _register(api);
     });

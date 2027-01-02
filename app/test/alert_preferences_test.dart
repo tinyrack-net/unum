@@ -8,6 +8,8 @@ import 'package:unum_app/src/notifications/preferences.dart';
 import 'package:unum_app/src/notifications/settings_section.dart';
 import 'package:unum_app/src/widgets.dart';
 
+import 'connect_mobile_push_test.dart' show BrokerFixture;
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -49,6 +51,43 @@ void main() {
     ], everyElement(isFalse));
     expect(restored.minimumSeconds, 0);
     restored.dispose();
+  });
+
+  testWidgets('first status failure keeps the section and retries only the read', (tester) async {
+    final fixture = BrokerFixture()..statusCode = 404;
+    addTearDown(fixture.dispose);
+    await tester.runAsync(fixture.push.start);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: appDelegates,
+        theme: TinyrackTheme.light(),
+        home: Scaffold(
+          body: AppDensity(
+            child: AlertSettingsSection(
+              preferences: fixture.prefs,
+              push: fixture.push,
+              requestPermission: () async => fail('Unexpected permission prompt'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = tester.element(find.byType(AlertSettingsSection)).l10n;
+    expect(find.text(l.alertSettings), findsOneWidget);
+    expect(find.text(l.alertStatusFailed), findsOneWidget);
+    expect(find.text(l.alertEnabled), findsNothing);
+    fixture.statusCode = 200;
+    await tester.tap(find.text(l.commonTryAgain));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+      await tester.runAsync(() async => Future<void>.delayed(Duration.zero));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(l.alertStatusFailed), findsNothing);
+    expect(find.text(l.commonTryAgain), findsNothing);
+    expect(find.text(l.alertEnabled), findsOneWidget);
+    expect(fixture.actions, ['brokerAvailable', 'GET', 'brokerAvailable', 'GET']);
   });
 
   for (final width in [390.0, 1280.0]) {

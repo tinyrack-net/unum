@@ -219,6 +219,19 @@ pub enum NotificationConsent {
 }
 
 #[derive(Serialize)]
+pub struct NotificationUnavailable {
+    pub available: bool,
+    pub reason: NotificationReason,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationReason {
+    DisabledByAdmin,
+    Unsupported,
+}
+
+#[derive(Serialize)]
 pub struct NotificationStatus {
     pub available: bool,
     pub pending: bool,

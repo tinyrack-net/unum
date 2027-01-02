@@ -339,12 +339,10 @@ void main() {
       await tester.pumpWidget(
         approval('capsule_capture', {
           'files': {'public/app.js': 'exampleSource()'},
-          'capture_device': 'Studio PC',
         }, locale: locale),
       );
       await tester.pumpAndSettle();
       expect(find.text(l.reviewCapture), findsOneWidget);
-      expect(find.textContaining('Studio PC'), findsOneWidget);
       for (final phrase in entry.value) {
         expect(find.textContaining(phrase), findsOneWidget);
       }

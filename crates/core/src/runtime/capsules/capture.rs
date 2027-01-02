@@ -1,6 +1,6 @@
 //! Approved development renders never call the installed Pod's execution path.
 use super::*;
-use crate::agent::{CaptureRenderer, CodeHost, Turn};
+use crate::agent::{CodeHost, Turn};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::sync::Arc;
@@ -111,7 +111,6 @@ pub(in crate::runtime) async fn run(
     host: &mut CodeHost<'_>,
     turn: &Turn<'_>,
     args: &Value,
-    renderer: CaptureRenderer,
     files: Files,
 ) -> Result<Value> {
     let _slot = SLOTS.try_acquire().context("Capsule capture busy")?;
@@ -151,14 +150,8 @@ pub(in crate::runtime) async fn run(
             let sources = sources.clone();
             async move { backend.lock().await.respond(&sources, packet).await }
         };
-        let (jpeg, mut info) = match &renderer {
-            CaptureRenderer::Cdp => {
-                turn.browsers.capture_service()?.capsule_capture(bundle.clone(), w, h, dark, callback).await?
-            }
-            CaptureRenderer::Desktop(target) => {
-                turn.devices.capture(target, bundle.clone(), (w, h), dark, callback).await?
-            }
-        };
+        let (jpeg, mut info) =
+            turn.browsers.capture_service()?.capsule_capture(bundle.clone(), w, h, dark, callback).await?;
         ensure!(info.is_object(), "invalid capture diagnostics");
         info["viewport"] = view.clone();
         info["api"] = json!(state.lock().await.calls);
@@ -188,7 +181,7 @@ pub(in crate::runtime) async fn run(
 }
 
 fn validated_jpeg(jpeg: &str, w: u32, h: u32) -> Result<Vec<u8>> {
-    use crate::devices::MAX_CAPTURE_BYTES;
+    const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
     use image::{ImageDecoder, codecs::jpeg::JpegDecoder};
     ensure!(jpeg.len() <= MAX_CAPTURE_BYTES.div_ceil(3) * 4, "capture too large");
     let bytes = STANDARD.decode(jpeg)?;

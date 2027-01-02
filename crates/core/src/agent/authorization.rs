@@ -95,12 +95,7 @@ pub(super) async fn authorize_call(
             "Missing delegated file delivery context"
         );
     }
-    if !available_in_context(
-        name,
-        turn.conv.unattended(),
-        worker.is_some(),
-        name != "capsule_capture" || turn.capture_renderer().is_some(),
-    ) {
+    if !available_in_context(name, turn.conv.unattended(), worker.is_some(), turn.browsers.configured()) {
         bail!("{name} is unavailable in this execution context");
     }
     if matches!(name, "env_exec" | "file_copy") {

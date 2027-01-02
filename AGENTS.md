@@ -22,6 +22,10 @@ without explicit approval. A release can trigger production rollout.
   in the isolated viewer. Preserve the offline file_preview exception for agent drafts only.
 - Preserve operating data. Use current protocol types in crates/proto, not fallbacks.
   Apply forward-only SQLx migrations. No production data, replicas or cutovers without approval.
+- Only server infrastructure captures capsule screens and HTML thumbnails.
+  Client WebViews display user-facing content; never delegate capture to them.
+- Ignore incidental proxy headers. Authenticate strictly and never interpret
+  a failed status read as lack of support or withdrawal of consent.
 - Read project instructions and skills from the paired environment, not stored copies.
   MCP tools are account-global. Keep agent prompts about capabilities, not strategies.
 

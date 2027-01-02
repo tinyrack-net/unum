@@ -166,10 +166,9 @@ extension on _ApprovalCard {
     final text = <String>[
       if (args['summary'] case final String summary when summary.trim().isNotEmpty) summary.trim(),
       if (deleting) l.capsuleDeleteWarning,
-      if (capture) ...[
-        if (args['capture_device'] case final String device) l.approvalCaptureDevice(device),
-        l.approvalCapsuleCapture,
-      ] else if (save && !create)
+      if (capture)
+        l.approvalCapsuleCapture
+      else if (save && !create)
         l.approvalCapsuleSave
       else if (save && after.containsKey('public/app.js'))
         l.reviewNewBrowser

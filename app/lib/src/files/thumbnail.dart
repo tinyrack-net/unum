@@ -15,9 +15,7 @@ import 'package:tinyrack_ui/tinyrack_ui.dart';
 
 import '../core_client.dart';
 import '../text_roles.dart';
-import '../pages/capsule_browser.dart' show StaticHtmlSurface;
 import 'blend_thumbnail.dart';
-import 'static_html.dart';
 import 'documents.dart';
 import 'file_layout.dart';
 import 'preview.dart';
@@ -121,7 +119,8 @@ class _ContentState extends State<_Content> {
       const binary = 4 * 1024 * 1024;
       final size = file.size;
       final cached = file.thumbnail;
-      if (cached != null && (_raster(file) || supportsAudioWaveform(file.name, file.mime))) {
+      if (cached != null &&
+          (widget.thumbnail.renderHtml || _raster(file) || supportsAudioWaveform(file.name, file.mime))) {
         try {
           final provider = _provider;
           _image = provider == null ? await _decodeThumbnail(cached) : await provider.frame();
@@ -137,7 +136,7 @@ class _ContentState extends State<_Content> {
           return;
         }
       }
-      if (_provider?.scope.closed == true) return;
+      if (widget.thumbnail.renderHtml || _provider?.scope.closed == true) return;
       // A source without a range reader must declare a bounded size.
       if (file.prefix == null && (size == null || size > binary)) return;
       if (file.extension == 'blend') {
@@ -162,7 +161,6 @@ class _ContentState extends State<_Content> {
       final kind = identify(data, file.extension);
       final limit = switch (kind) {
         FileKind.pdf || FileKind.image => binary,
-        FileKind.html when widget.thumbnail.renderHtml => maxHtmlThumbnailBytes,
         FileKind.svg => 64 * 1024,
         FileKind.archive => 1024 * 1024,
         FileKind.unknown || FileKind.model => 0,
@@ -197,22 +195,6 @@ class _ContentState extends State<_Content> {
         }
         if (size != null && data.length != size) return;
         switch (kind) {
-          case FileKind.html:
-            final text = utf8.decode(data);
-            final document = staticHtml(text);
-            final fallback = Builder(builder: (_) => _blocks(htmlBlocks(text)) ?? widget.thumbnail.fallback);
-            _document = Builder(
-              builder: (context) {
-                final dark = Theme.of(context).brightness == Brightness.dark;
-                return StaticHtmlSurface(
-                  key: ValueKey(dark),
-                  dark: dark,
-                  document: document,
-                  thumbnail: true,
-                  fallback: fallback,
-                );
-              },
-            );
           case FileKind.image:
             _image = await _firstFrame(data);
           case FileKind.pdf:

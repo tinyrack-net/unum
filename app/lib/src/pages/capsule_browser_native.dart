@@ -7,7 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import 'capture_renderer.dart';
+import 'file_shell.dart';
 import '../core_client.dart';
 import '../queries.dart';
 import 'capsule_refresh.dart';
@@ -89,7 +89,6 @@ class StaticHtmlSurface extends StatefulWidget {
   const StaticHtmlSurface({
     required this.document,
     required this.fallback,
-    this.thumbnail = false,
     this.interactive = false,
     this.model = false,
     required this.dark,
@@ -97,7 +96,7 @@ class StaticHtmlSurface extends StatefulWidget {
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark, interactive, model;
+  final bool dark, interactive, model;
 
   @override
   State<StaticHtmlSurface> createState() => _StaticHtmlSurfaceState();
@@ -106,46 +105,19 @@ class StaticHtmlSurface extends StatefulWidget {
 class _StaticHtmlSurfaceState extends _NativeSurfaceState<StaticHtmlSurface> {
   @override
   Future<String?> _load() async {
-    if (widget.thumbnail && _overlay) {
-      final bytes = await _capture.staticThumbnail(widget.document, dark: widget.dark);
-      if (_active) _image = bytes;
-      return null;
-    }
     if (!await capsuleBrowserAvailable() || !_active) return null;
-    if (widget.interactive && !widget.thumbnail) {
+    if (widget.interactive) {
       return interactiveFileShell(widget.document, dark: widget.dark, native: true, payload: _payload);
     }
-    return staticFileShell(
-      widget.document,
-      dark: widget.dark,
-      thumbnail: widget.thumbnail,
-      payload: _payload,
-    );
+    return staticFileShell(widget.document, dark: widget.dark, payload: _payload);
   }
 
   @override
   void _failed() => setState(() {});
 
-  final _capture = CaptureRenderer();
-  Uint8List? _image;
-
-  @override
-  void dispose() {
-    _capture.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (_image case final bytes?) {
-      return Image.memory(
-        bytes,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        errorBuilder: (_, _, _) => widget.fallback,
-      );
-    }
-    return _active && !(widget.thumbnail && _overlay) ? super.build(context) : widget.fallback;
+    return _active ? super.build(context) : widget.fallback;
   }
 }
 

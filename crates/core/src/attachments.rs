@@ -864,9 +864,9 @@ mod tests {
                 files.key(id).await?.as_ref(),
                 format!("users/{}/unum/attachments/{id}", files.db.owner)
             );
-            files.thumbnail(id).await?;
+            files.thumbnail(id, None).await?;
             assert!(foreign.find(id).await?.is_none());
-            assert!(foreign.thumbnail(id).await.is_err());
+            assert!(foreign.thumbnail(id, None).await.is_err());
             assert!(!foreign.discard(id).await?);
             assert!(foreign.claim(foreign_chat, &[id]).await.is_err());
             assert!(files.claim(foreign_chat, &[id]).await.is_err());
@@ -902,7 +902,7 @@ mod tests {
         let original = png(640, 240, true);
         let file = a.upload("file.txt", original.clone()).await?;
         let id = file.id;
-        let (first, second) = tokio::try_join!(a.thumbnail(id), a.thumbnail(id))?;
+        let (first, second) = tokio::try_join!(a.thumbnail(id, None), a.thumbnail(id, None))?;
         assert_eq!(first, second);
         let decoded = image::load_from_memory(&first)?;
         assert_eq!((decoded.width(), decoded.height()), (320, 120));
@@ -918,12 +918,12 @@ mod tests {
             db,
             Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir.join("objects"))?),
         );
-        assert_eq!(a.thumbnail(id).await?, first);
+        assert_eq!(a.thumbnail(id, None).await?, first);
         assert!(a.discard(id).await?);
         assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
         // An orphaned cache key alone never grants access.
         a.store.put(&Objects::new(a.db.owner, id).thumbnail, first.into()).await?;
-        assert!(a.thumbnail(id).await.is_err());
+        assert!(a.thumbnail(id, None).await.is_err());
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
     }
@@ -938,7 +938,7 @@ mod tests {
         let sent = a.deliver(chat, "sent.png", image.clone()).await?.id;
         let kept = a.deliver(chat, "kept.png", image).await?.id;
         for id in [pending, sent, kept] {
-            let png = a.thumbnail(id).await?;
+            let png = a.thumbnail(id, None).await?;
             assert_eq!(image::load_from_memory(&png)?.width(), 18);
         }
         a.keep(kept, true).await?;
@@ -951,7 +951,7 @@ mod tests {
         assert!(a.store.head(&Objects::new(a.db.owner, kept).thumbnail).await.is_ok());
         a.remove(kept).await?;
         for id in [pending, sent, kept] {
-            assert!(a.thumbnail(id).await.is_err());
+            assert!(a.thumbnail(id, None).await.is_err());
             assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
             assert!(a.store.head(&Objects::new(a.db.owner, id).original).await.is_err());
         }
@@ -963,7 +963,7 @@ mod tests {
         let db = Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let id = a.upload("pending.png", png(16, 16, false)).await?.id;
-        a.thumbnail(id).await?;
+        a.thumbnail(id, None).await?;
         let guard = a.thumbnails.writer.lock().await;
         // Stop at the purge boundary. Discard should first revoke access,
         // even when the cleanup operation is subsequently cancelled.
@@ -977,7 +977,7 @@ mod tests {
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), discard).await?;
         drop(guard);
-        assert!(a.thumbnail(id).await.is_err());
+        assert!(a.thumbnail(id, None).await.is_err());
         assert!(a.claim(Uuid::new_v4(), &[id]).await.is_err());
         a.expire().await?;
         assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());

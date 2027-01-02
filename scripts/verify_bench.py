@@ -17,7 +17,7 @@ SCENARIOS = {
     'mixed': ['rust:unum-proto', 'flutter:loading'],
     'quick': ['--quick', 'rust:unum-proto', 'flutter:loading'],
     'focused': ['--quick', 'flutter:loading', '--plain-name', 'note search'],
-    'renderer': ['flutter:capture_renderer', 'flutter:device_capture', 'flutter:static_html', 'renderer'],
+    'renderer': ['flutter:file_shell', 'flutter:static_html', 'renderer'],
     'demo-core': ['flutter:demo_core'],
     'demo-all': ['flutter:demo'],
     'web': ['surfaces'],

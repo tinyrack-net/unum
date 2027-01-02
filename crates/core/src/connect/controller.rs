@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Weak},
 };
 use tokio::sync::{RwLock, RwLockReadGuard};
+use unum_proto::connect::http::NotificationReason;
 use unum_proto::connect::{ConnectCapabilities, ConnectSettings, ConnectSettingsState as State};
 use uuid::Uuid;
 
@@ -43,6 +44,7 @@ struct Runtime {
 #[derive(Default)]
 pub(crate) struct Controller {
     mode: Mode,
+    managed_mobile: bool,
     system_vault: Option<vault::Vault>,
     runtime: RwLock<Runtime>,
     #[cfg(test)]
@@ -86,7 +88,17 @@ impl Controller {
         } else {
             Self::interactive_mode(default_origin())
         };
-        Arc::new(Self { mode, system_vault: Some(system_vault.clone()), ..Default::default() })
+        // Startup can fail even though the administrator opted in.
+        let enabled = |name: &str| std::env::var_os(name).is_some_and(|v| v == "true");
+        let managed_mobile = explicit
+            && enabled("CORE_CONNECT_ENABLED")
+            && (enabled("CORE_CONNECT_MOBILE_NOTIFICATIONS") || enabled("CORE_CONNECT_PUSH_ONLY"));
+        Arc::new(Self {
+            mode,
+            managed_mobile,
+            system_vault: Some(system_vault.clone()),
+            ..Default::default()
+        })
     }
 
     pub(crate) fn setup_offer(&self) -> Option<(&str, bool)> {
@@ -207,6 +219,25 @@ impl Controller {
         let mut runtime = self.runtime.write().await;
         runtime.root = Weak::new();
         runtime.stop().await;
+    }
+
+    // Called under the generation lease; do not re-enter the runtime lock.
+    pub(crate) async fn notification_reason(
+        &self,
+        store: &crate::store::Store,
+        identity: Option<&ServerIdentity>,
+    ) -> Result<NotificationReason> {
+        if !push_supported() {
+            return Ok(NotificationReason::Unsupported);
+        }
+        let opted_in = match (&self.mode, identity) {
+            (Mode::Managed(_), _) => self.managed_mobile,
+            (_, Some(id)) => id.mobile_enabled(),
+            (Mode::Interactive { .. }, None) => store.connect_settings().await?.mobile_notifications_enabled,
+            (Mode::Unavailable, None) => false,
+        };
+        anyhow::ensure!(!opted_in, "Connect push not ready");
+        Ok(NotificationReason::DisabledByAdmin)
     }
 
     pub(crate) async fn capabilities(&self) -> ConnectCapabilities {
@@ -631,7 +662,6 @@ mod tests {
         wait(&local, State::Active).await?;
         // Route the TestApp through the same identity as the opted-in controller.
         let identity = local.identity().await.clone().unwrap();
-        root.args.connect.runtime.write().await.identity = Some(identity.clone());
         let api = crate::api::router(root.clone());
         let request = |method: &str, body: String| {
             let req = Request::builder()
@@ -648,6 +678,11 @@ mod tests {
             assert_eq!(r.status(), 200);
             serde_json::from_slice::<Value>(&to_bytes(r.into_body(), 2048).await.unwrap()).unwrap()
         };
+        let mut offline = (*identity).clone();
+        offline.protection = None;
+        root.args.connect.runtime.write().await.identity = Some(Arc::new(offline));
+        assert_eq!(request("GET", String::new()).await.status(), 503);
+        root.args.connect.runtime.write().await.identity = Some(identity.clone());
         let before = get().await;
         assert!(before["available"] == true && before["pending"] == false && before["device_id"].is_null());
         let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048)?;
@@ -697,7 +732,7 @@ mod tests {
         assert_eq!(dropped.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert!(store.connect_invite(actor.id, qr.id).await?.is_some());
         assert!(store.connect_invite(actor.id, combined.id).await?.is_none());
-        assert_eq!(request("GET", String::new()).await.status(), 404);
+        assert_eq!(get().await, json!({"available":false,"reason":"disabled_by_admin"}));
         assert_eq!(request("PUT", put.clone()).await.status(), 404);
         change(true, true, 3).await?.unwrap();
         assert_eq!(get().await["device_id"], receipt["device_id"]);

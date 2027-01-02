@@ -175,7 +175,7 @@ jobs:
       # Surface checks stay mandatory, including on main. For visual PRs
       # visual_gate runs them on the exact merge build being compared.
       # Keep the two pinned browsers in their own Playwright venvs.
-      - name: Prepare surface browser and check renderer
+      - name: Prepare surface browser and check server capture isolation
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'
         working-directory: .

@@ -18,9 +18,15 @@ use rsa::{Oaep, RsaPublicKey, pkcs1::DecodeRsaPublicKey, traits::PublicKeyParts}
 use sha2::Sha256;
 use unum_proto::connect::http::{
     NotificationProvider, NotificationPut, NotificationRegistration, NotificationRequest, NotificationStatus,
+    NotificationUnavailable,
 };
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+
+fn reject(class: &'static str, code: StatusCode) -> StatusCode {
+    tracing::debug!(class, status = code.as_u16(), "Connect notification request rejected");
+    code
+}
 
 pub(super) async fn direct(
     Extension(app): Extension<AppState>,
@@ -28,38 +34,20 @@ pub(super) async fn direct(
     req: Request,
 ) -> Result<Response, StatusCode> {
     let (parts, body) = req.into_parts();
-    if parts.uri.query().is_some()
-        || parts.headers.get_all(header::AUTHORIZATION).iter().count() > 1
-        || parts.headers.keys().any(|h| {
-            !matches!(
-                h.as_str(),
-                "host"
-                    | "authorization"
-                    | "content-length"
-                    | "content-type"
-                    | "transfer-encoding"
-                    | "connection"
-                    | "accept"
-                    | "accept-encoding"
-                    | "accept-language"
-                    | "user-agent"
-                    | "cache-control"
-                    | "pragma"
-                    | "expect"
-                    | "origin"
-                    | "forwarded"
-                    | "x-forwarded-for"
-                    | "x-forwarded-host"
-                    | "x-forwarded-proto"
-                    | "x-forwarded-port"
-                    | "x-real-ip"
-                    | "x-request-id"
-            )
-        })
-    {
-        return Err(StatusCode::BAD_REQUEST);
+    if parts.uri.query().is_some() {
+        return Err(reject("query", StatusCode::BAD_REQUEST));
     }
-    let bytes = to_bytes(body, 8192).await.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    if parts.headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
+        return Err(reject("authorization_count", StatusCode::BAD_REQUEST));
+    }
+    // Only the authenticated session binds the request. Ignore incidental proxy headers.
+    if ["x-session-id", "x-account-id", "x-owner-id", "x-device-id", "x-unum-owner-id"]
+        .iter()
+        .any(|h| parts.headers.contains_key(*h))
+    {
+        return Err(reject("identity_header", StatusCode::BAD_REQUEST));
+    }
+    let bytes = to_bytes(body, 8192).await.map_err(|_| reject("body_read", StatusCode::PAYLOAD_TOO_LARGE))?;
     let request = match parts.method {
         Method::GET if bytes.is_empty() => NotificationRequest::Get {},
         Method::DELETE if bytes.is_empty() => NotificationRequest::Delete {},
@@ -69,16 +57,16 @@ pub(super) async fn direct(
                 v.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/json")
             }) || types.next().is_some()
             {
-                return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+                return Err(reject("content_type", StatusCode::UNSUPPORTED_MEDIA_TYPE));
             }
             if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-                return Err(StatusCode::BAD_REQUEST);
+                return Err(reject("body_shape", StatusCode::BAD_REQUEST));
             }
             let body: NotificationPut =
-                serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+                serde_json::from_slice(&bytes).map_err(|_| reject("body_schema", StatusCode::BAD_REQUEST))?;
             NotificationRequest::Put { body }
         }
-        _ => return Err(StatusCode::BAD_REQUEST),
+        _ => return Err(reject("method_or_body", StatusCode::BAD_REQUEST)),
     };
     Ok(dispatch(app, &actor, None, request).await)
 }
@@ -108,6 +96,9 @@ pub(crate) async fn dispatch(
     // A cancelled HTTP request or dropped mux channel must not interrupt a
     // reserved registration. Only this response owns the wrapped handoff.
     let result = tokio::spawn(work).await.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
+    if let Err(code) = &result {
+        tracing::debug!(status = code.as_u16(), "Connect notification operation failed");
+    }
     management_response(result.into_response()).await
 }
 
@@ -150,7 +141,14 @@ async fn execute(
     } else {
         controller.identity().await
     };
-    let identity = generation.as_ref().filter(|i| i.post_pair_push_enabled()).ok_or(StatusCode::NOT_FOUND)?;
+    let Some(identity) = generation.as_ref().filter(|i| i.post_pair_push_enabled()) else {
+        if !matches!(request, NotificationRequest::Get {}) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let reason =
+            controller.notification_reason(store, generation.as_deref()).await.map_err(super::unavailable)?;
+        return Ok(Json(NotificationUnavailable { available: false, reason }).into_response());
+    };
     let server_id = identity.server_id;
     let NotificationRequest::Put { body } = request else {
         let current = broker::status(store, session).await.map_err(status)?;
@@ -258,38 +256,65 @@ mod tests {
         sqlx::query("UPDATE accounts SET status='active'").execute(&store.db.pool).await?;
         let (actor, token) = store.create_session("mobile", None).await?;
         let api = crate::api::router(test.root.clone());
-        let send = |method: &str, extra: bool, body: &'static str| {
+        let send = |method: &str, extra: Option<&'static str>, body: &'static str| {
             let mut req = Request::builder()
                 .uri("/api/connect/notifications")
                 .method(method)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::CONTENT_TYPE, "application/json");
-            if extra {
-                req = req.header("x-session-id", Uuid::new_v4().to_string());
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-user", "?1")
+                .header("device-memory", "4")
+                .header("priority", "u=3")
+                .header("sec-fetch-mode", "cors")
+                .header("user-agent", "test")
+                .header("x-client-version", "test")
+                .header("traceparent", "test")
+                .header("x-forwarded-server", "edge")
+                .header("x-forwarded-prefix", "/")
+                .header("cf-ray", "opaque")
+                .header("via", "proxy");
+            if let Some(name) = extra {
+                req = req.header(name, "synthetic");
             }
             any_service(api.clone()).call(req.body(Body::from(body)).unwrap(), ())
         };
         for (method, extra, body, expected) in [
-            ("GET", false, "", 404),
-            ("DELETE", true, "", 400),
-            ("GET", false, "{}", 400),
+            ("GET", None, "", 200),
+            ("DELETE", Some("x-session-id"), "", 400),
+            ("GET", Some("X-Unum-Owner-Id"), "", 400),
+            ("GET", Some("x-device-id"), "", 400),
+            ("GET", Some("x-forwarded-user"), "", 200),
+            ("GET", Some("x-auth-token"), "", 200),
+            ("GET", Some("authorization"), "", 400),
+            ("PUT", Some("content-type"), "{}", 415),
+            ("GET", None, "{}", 400),
             (
                 "PUT",
-                false,
+                None,
                 r#"{"provider":"fcm","token":"synthetic","public_key":"example","previous":null,"consent":"push-v2","account_id":"x"}"#,
                 400,
             ),
-            ("DELETE", false, "", 204),
+            ("DELETE", None, "", 204),
         ] {
             let response = send(method, extra, body).await;
             assert_eq!(response.status(), expected);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            if expected == 200 {
+                let status: serde_json::Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), 256).await?)?;
+                let reason = if option_env!("UNUM_CONNECT_PUSH") == Some("0") {
+                    "unsupported"
+                } else {
+                    "disabled_by_admin"
+                };
+                assert_eq!(status, serde_json::json!({"available":false,"reason":reason}));
+            }
         }
         let session = store.resolve(&token).await?.unwrap();
         assert_eq!((session.owner, session.id), (actor.owner, actor.id));
         assert!(store.connect_devices(actor.id).await?.is_empty());
         store.delete_session(actor.id).await?;
-        let denied = send("GET", false, "").await;
+        let denied = send("GET", None, "").await;
         assert_eq!(denied.status(), 401);
         assert_eq!(denied.headers()[header::CACHE_CONTROL], "no-store");
         Ok(())

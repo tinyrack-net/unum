@@ -1,6 +1,6 @@
 // Trusted CDP function, called on a new offline data: target after the owner
 // consented to running this file. Same policy as interactiveFileShell in
-// app/lib/src/pages/capture_renderer.dart; no message listener or host binding.
+// app/lib/src/pages/file_shell.dart; no message listener or host binding.
 function (source) {
   'use strict';
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";

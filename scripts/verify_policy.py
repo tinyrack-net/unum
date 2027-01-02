@@ -4,7 +4,6 @@ from pathlib import Path
 # Only reviewed nonvisual files bypass the generic screen fallback. Values
 # are mandatory even when import scanning is incomplete (channels, assets).
 DOMAIN = {
-    'device/capture.dart': 'capture_renderer device_capture device_grants static_html',
     'device/this_computer.dart': 'this_computer wsl mac_menu device_grants',
     'device/wsl_discovery.dart': 'wsl this_computer',
     'device/mcp_store.dart': 'mcp_store this_computer',
@@ -13,14 +12,17 @@ DOMAIN = {
     'device/update_release.dart': 'update_manifest update_io update',
     'connection_monitor.dart': 'connection_monitor session_outage',
     'core_client.dart': 'core_client trusted_accounts auth_page device_grants',
-    'pages/capture_renderer.dart': 'capture_renderer device_capture static_html',
+    'pages/file_shell.dart': 'file_shell static_html',
 }
 CAPTURE_HELPERS = {'app/test/capture_' + name + '.dart' for name in ('widget', 'scene', 'collections', 'fonts')}
+FILE_SHELL_INPUTS = {
+    'app/lib/src/pages/file_shell.dart', 'app/lib/src/files/static_html.dart',
+    'app/lib/src/pages/capsule_browser_native.dart', 'app/lib/src/pages/capsule_browser_web.dart',
+    'app/lib/src/pages/capsule_browser.dart',
+}
 RENDERER_INPUTS = {
-    'app/lib/src/pages/capture_renderer.dart', 'app/lib/src/device/capture.dart',
-    'app/lib/src/files/static_html.dart', 'app/lib/src/pages/capsule_browser_native.dart',
-    'app/lib/src/pages/capsule_browser_web.dart', 'app/lib/src/pages/capsule_browser.dart',
-    *('app/web/' + name + '.js' for name in ('capture_renderer', 'capsule_host', 'capsule_layout', 'capsule_action')),
+    'crates/browser-hub/src/session/capsule_capture.js', 'crates/browser-hub/src/session/capsule_capture.rs',
+    'app/web/capsule_host.js', 'app/web/capsule_layout.js', 'app/web/capsule_action.js',
 }
 SHARED_UI = {'app/lib/main.dart', 'app/test/surface_audit.dart', *(
     'app/lib/src/' + name + '.dart' for name in (

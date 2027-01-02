@@ -94,10 +94,6 @@ fn user_tools() -> Vec<ToolSpec> {
     ]
 }
 
-pub(crate) enum CaptureRenderer {
-    Cdp,
-    Desktop(crate::devices::CaptureTarget),
-}
 impl Turn<'_> {
     // A chat can switch profiles without a global policy revision change.
     pub(crate) fn grant_key(&self, policy: &Policy, key: &str) -> String {
@@ -135,14 +131,6 @@ impl Turn<'_> {
             approval.check(self).await?;
         }
         Ok(p)
-    }
-
-    pub(crate) fn capture_renderer(&self) -> Option<CaptureRenderer> {
-        if self.browsers.configured() {
-            Some(CaptureRenderer::Cdp)
-        } else {
-            self.devices.capture_target(self.session).map(CaptureRenderer::Desktop)
-        }
     }
 }
 
@@ -182,7 +170,7 @@ fn foreground_tools_are_owner_only() {
 }
 
 #[test]
-fn capture_requires_an_interactive_owner_and_renderer() {
+fn capture_requires_an_interactive_owner_and_cdp() {
     assert!(available_in_context("capsule_capture", false, false, true));
     assert!(!available_in_context("capsule_capture", false, false, false));
     assert!(available_in_context("capsule_save", false, false, false));

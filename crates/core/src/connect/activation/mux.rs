@@ -325,7 +325,9 @@ mod tests {
         let mut c = Client(client);
         let drive = async {
             c.send(1, Open, br#"{"notifications":"get"}"#).await?;
-            c.response(1, 404).await?;
+            let status: serde_json::Value = serde_json::from_slice(&c.response(1, 200).await?)?;
+            assert_eq!(status["available"], false);
+            assert!(matches!(status["reason"].as_str(), Some("disabled_by_admin" | "unsupported")));
             c.send(2, Open, br#"{"notifications":"delete"}"#).await?;
             assert!(c.response(2, 204).await?.is_empty());
             sqlx::query("DELETE FROM connect_devices WHERE session_id=$1")

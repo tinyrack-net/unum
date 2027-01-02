@@ -19,8 +19,7 @@ void main() {
     expect(link.attributes['target'], isNull);
     expect(doc.querySelector('#phone'), isNotNull);
   });
-  test('HTML accepts 32 MiB while automatic previews stop at 2 MiB', () async {
-    expect(maxHtmlThumbnailBytes, 2 * 1024 * 1024);
+  test('HTML detail preview accepts 32 MiB', () async {
     const size = 32 * 1024 * 1024;
     final data = Uint8List(size)..fillRange(0, size, 65);
     final head = utf8.encode('<script>let data="');

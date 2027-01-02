@@ -1,4 +1,4 @@
-import 'capture_renderer.dart' show interactiveFileShell;
+import 'file_shell.dart' show interactiveFileShell;
 
 import 'dart:async';
 import 'dart:convert';
@@ -19,7 +19,7 @@ external _Mounted _mount(
   JSFunction invoke,
   JSFunction stopped,
   JSAny? captureReady,
-  JSAny? inspect,
+  JSAny? reserved,
   _Hooks hooks,
 );
 
@@ -161,7 +161,6 @@ class StaticHtmlSurface extends StatelessWidget {
   const StaticHtmlSurface({
     required this.document,
     required this.fallback,
-    this.thumbnail = false,
     this.interactive = false,
     bool model = false,
     required this.dark,
@@ -169,28 +168,22 @@ class StaticHtmlSurface extends StatelessWidget {
   });
   final String document;
   final Widget fallback;
-  final bool thumbnail, dark, interactive;
+  final bool dark, interactive;
 
   @override
   Widget build(BuildContext context) {
     final scheme = dark ? 'dark' : 'light';
     return HtmlElementView.fromTagName(
-      key: ValueKey((document, interactive ? null : scheme, thumbnail, interactive)),
+      key: ValueKey((document, interactive ? null : scheme, interactive)),
       tagName: 'iframe',
       onElementCreated: (element) {
         final frame = element as web.HTMLIFrameElement;
-        frame.setAttribute('sandbox', interactive && !thumbnail ? 'allow-scripts' : '');
+        frame.setAttribute('sandbox', interactive ? 'allow-scripts' : '');
         frame.referrerPolicy = 'no-referrer';
         frame.style.border = '0';
         frame.style.setProperty('color-scheme', scheme);
-        if (thumbnail) {
-          frame.style.pointerEvents = 'none';
-          frame.setAttribute('inert', '');
-          frame.setAttribute('scrolling', 'no');
-        }
         frame.srcdoc =
-            (interactive && !thumbnail ? interactiveFileShell(document, dark: dark, native: false) : document)
-                .toJS;
+            (interactive ? interactiveFileShell(document, dark: dark, native: false) : document).toJS;
       },
     );
   }

@@ -3,6 +3,8 @@
 use super::{Attachments, bounded_bytes, waveform};
 use anyhow::{Context, Result, ensure};
 use axum::body::Bytes;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use browser_hub::FileViewport;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use object_store::{GetOptions, path::Path};
 use std::{io::Cursor, sync::Arc};
@@ -46,12 +48,16 @@ impl Attachments {
 
     /// Only called for a signed-in owner, like the original download. A cache
     /// hit is never authority to read a deleted, expired or unknown file.
-    pub async fn thumbnail(&self, id: Uuid) -> Result<Bytes> {
+    pub async fn thumbnail(&self, id: Uuid, browsers: Option<&crate::browser::Browsers>) -> Result<Bytes> {
         let _request = self.thumbnails.requests.try_acquire()?;
         let file = self.find(id).await?.context("no such attachment")?;
         let objects = self.objects(id, false).await?;
         let audio = !file.is_image() && waveform::supported(&file);
-        ensure!(audio || (file.is_image() && file.size <= MAX_IMAGE_BYTES as u64), "unsupported attachment");
+        let html = file.mime == "text/html" && file.size <= FileViewport::MAX_BYTES as u64;
+        ensure!(
+            html || audio || (file.is_image() && file.size <= MAX_IMAGE_BYTES as u64),
+            "unsupported attachment"
+        );
         // Hits need not wait on an unrelated decode. If we have to queue a
         // miss, recheck after waiting: someone may have filled or purged it.
         let guard = match self.thumbnails.generator.clone().try_lock_owned() {
@@ -73,6 +79,16 @@ impl Attachments {
         let object = self.store.get_opts(&objects.original, options).await?;
         ensure!(object.meta.size == file.size, "unexpected attachment size");
         let data = bounded_bytes(object, len).await?;
+        let data = if html {
+            let service = browsers.context("no server browser")?.capture_service()?;
+            // One neutral, static rendition per immutable attachment. The existing
+            // cache, owner checks and retention rules also cover this derivative.
+            let (jpeg, _) =
+                service.file_preview(String::from_utf8(data.to_vec())?, false, html_viewport()).await?;
+            Bytes::from(STANDARD.decode(jpeg)?)
+        } else {
+            data
+        };
         // Neither blocking decode nor object-store publication can be reliably
         // cancelled. Move the permit with the work even on client disconnect.
         let (guard, png) = tokio::task::spawn_blocking(move || {
@@ -91,6 +107,10 @@ impl Attachments {
         })
         .await?
     }
+}
+
+fn html_viewport() -> FileViewport {
+    FileViewport { width: 960, height: 640, dark: false, scroll_y: 0, open_details: vec![], script: None }
 }
 
 fn render(data: &[u8]) -> Result<Bytes> {
@@ -141,12 +161,19 @@ fn encode(rgba: image::RgbaImage) -> Result<Bytes> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn html_thumbnail_is_static_and_bounded() -> Result<()> {
+        let view = html_viewport();
+        assert!(view.script.is_none());
+        view.validate()
+    }
+
     #[tokio::test]
     async fn a_full_queue_rejects_more_work() -> Result<()> {
         let db = crate::db::Db::connect(&unum_test_db::fresh().await?).await?;
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         let _permits = a.thumbnails.requests.try_acquire_many(12)?;
-        let error = a.thumbnail(Uuid::new_v4()).await.unwrap_err();
+        let error = a.thumbnail(Uuid::new_v4(), None).await.unwrap_err();
         assert!(error.is::<tokio::sync::TryAcquireError>());
         Ok(())
     }

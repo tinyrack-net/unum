@@ -115,8 +115,6 @@ class BrokerFixture {
   final sockets = <String>[];
   final input = StreamController<ConnectStreamFrame>();
   bool available = true,
-      endpointDisabled = false,
-      statusError = false,
       supported = true,
       permission = true,
       authorized = true,
@@ -125,6 +123,8 @@ class BrokerFixture {
       pending = false,
       prepare = true,
       uncertain = false;
+  int statusCode = 200;
+  String? reason;
   String? local, remote;
   String providerServer = server;
   int revision = 3;
@@ -146,8 +146,8 @@ class BrokerFixture {
       return (204, null);
     }
     if (method == 'GET') {
-      if (endpointDisabled) return (404, null);
-      if (statusError) return (503, null);
+      if (reason != null) return (statusCode, {'available': false, 'reason': reason});
+      if (statusCode != 200) return (statusCode, null);
       return (
         200,
         {
@@ -430,29 +430,65 @@ void main() {
     expect(await f.push.requestPermission(), isFalse);
     expect(f.puts, isEmpty);
   });
-  test('admin switching off mobile hides controls without a new registration', () async {
-    f = BrokerFixture();
-    await f.enable();
-    f.endpointDisabled = true;
-    await f.push.refresh();
-    expect(f.push.supported, isFalse);
-    expect(f.push.enabled, isFalse);
-    expect(f.push.statusFailed, isFalse);
+  test('local requirements are distinct from a server refusal', () async {
+    f = BrokerFixture()..supported = false;
+    await f.push.start();
+    expect(f.push.availability, PushAvailability.localUnsupported);
     expect(await f.push.requestPermission(), isFalse);
-    f.endpointDisabled = false;
-    await f.push.refresh();
-    expect(f.push.enabled, isTrue);
-    expect(f.puts, hasLength(1));
+    expect(f.actions, ['brokerAvailable']);
   });
+  for (final link in [false, true]) {
+    for (final code in [400, 404, 503]) {
+      test('first GET $code is retryable without prompting (link=$link)', () async {
+        f = BrokerFixture(connect: link)..statusCode = code;
+        await f.push.start();
+        expect(f.push.statusFailed, isTrue);
+        expect(await f.push.requestPermission(), isFalse);
+        f.statusCode = 200;
+        await f.push.refresh();
+        expect(f.push.canEnable, isTrue);
+        expect(f.actions, ['brokerAvailable', 'GET', 'brokerAvailable', 'GET']);
+      });
+    }
+    test('unbound status preserves consent and only HTTP 200 conveys a reason (link=$link)', () async {
+      f = BrokerFixture(connect: link);
+      await f.enable();
+      f.statusCode = 404;
+      f.reason = 'disabled_by_admin';
+      await f.push.refresh();
+      expect(f.push.statusFailed, isTrue);
+      expect(f.push.enabled, isTrue);
+      f.statusCode = 200;
+      for (final (reason, availability) in [
+        ('disabled_by_admin', PushAvailability.disabledByAdmin),
+        ('unsupported', PushAvailability.unsupported),
+        ('other', PushAvailability.failed),
+      ]) {
+        f.reason = reason;
+        await f.push.refresh();
+        expect(f.push.availability, availability);
+        expect(f.push.enabled, isFalse);
+        expect(await f.push.requestPermission(), isFalse);
+        await f.signal('brokerTokenChanged');
+      }
+      f.reason = null;
+      await f.push.refresh();
+      expect(f.push.enabled, isTrue);
+      expect(f.local, device);
+      expect(f.puts, hasLength(1));
+      expect(f.actions, isNot(contains('DELETE')));
+      expect(f.actions, isNot(contains('clearBroker')));
+    });
+  }
   test('status failure blocks opt-in until a confirmed read, without replay', () async {
     f = BrokerFixture();
     await f.push.start();
     expect(await f.push.requestPermission(), isTrue);
-    f.statusError = true;
+    f.statusCode = 503;
     await f.push.refresh();
     expect(f.push.statusFailed, isTrue);
     expect(await f.push.requestPermission(), isFalse);
-    f.statusError = false;
+    f.statusCode = 200;
     await f.push.refresh();
     expect(f.push.canEnable, isTrue);
     await f.push.setEnabled(true);

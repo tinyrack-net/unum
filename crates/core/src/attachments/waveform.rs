@@ -228,7 +228,7 @@ mod tests {
         let a = Attachments::new(db, Arc::new(object_store::memory::InMemory::new()));
         for (name, data) in SAMPLES {
             let id = a.upload(name, data.to_vec()).await?.id;
-            let png = a.thumbnail(id).await.with_context(|| name)?;
+            let png = a.thumbnail(id, None).await.with_context(|| name)?;
             let image = image::load_from_memory(&png)?.into_rgba8();
             assert_eq!(image.dimensions(), (320, 160));
             // Silence has only the central baseline. The tone fills most of the bar.
@@ -238,7 +238,7 @@ mod tests {
             assert_eq!(a.bytes(id).await?, data);
             assert_eq!(a.store.get(&Objects::new(a.db.owner, id).thumbnail).await?.bytes().await?, png);
             assert!(a.discard(id).await?);
-            assert!(a.thumbnail(id).await.is_err());
+            assert!(a.thumbnail(id, None).await.is_err());
             assert!(a.store.head(&Objects::new(a.db.owner, id).thumbnail).await.is_err());
         }
         Ok(())
@@ -253,7 +253,7 @@ mod tests {
         // larger than MAX_INPUT, so a full-object read cannot pass this test.
         long.resize(MAX_INPUT as usize + 1, 0);
         let id = a.stage("large.aac", long).await?.id;
-        assert!(a.thumbnail(id).await.is_ok());
+        assert!(a.thumbnail(id, None).await.is_ok());
         Ok(())
     }
 

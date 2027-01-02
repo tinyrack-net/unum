@@ -59,7 +59,24 @@ class _AlertSettingsSectionState extends State<AlertSettingsSection> {
     return ListenableBuilder(
       listenable: Listenable.merge([prefs, push]),
       builder: (context, _) {
-        if (push != null && push.supported != true) return const SizedBox.shrink();
+        if (push?.availability == PushAvailability.checking) {
+          return Section.list(
+            title: l.alertSettings,
+            children: [TRSpinner(label: l.demoLoading)],
+          );
+        }
+        final notice = switch (push?.availability) {
+          PushAvailability.localUnsupported => l.alertLocalUnsupported,
+          PushAvailability.disabledByAdmin => l.alertDisabledByAdmin,
+          PushAvailability.unsupported => l.alertServerUnsupported,
+          _ => null,
+        };
+        if (notice != null) {
+          return Section.list(
+            title: l.alertSettings,
+            children: [TRNavigationRow.staticContent(label: Text(notice))],
+          );
+        }
         final busy = _busy || push?.submitting == true;
         final enabled = push?.enabled ?? prefs.enabled;
         final uncertain = push?.statusFailed == true || push?.canResetGrant == true;
@@ -72,13 +89,14 @@ class _AlertSettingsSectionState extends State<AlertSettingsSection> {
           title: l.alertSettings,
           description: push == null ? l.alertBackground : l.connectPushHint,
           children: [
-            TRNavigationRow.toggle(
-              label: Text(l.alertEnabled),
-              checked: enabled,
-              onChanged: busy || push != null && !enabled && !push.canEnable
-                  ? null
-                  : (on) => _change(() => push?.setEnabled(on) ?? prefs.setEnabled(on), enabling: on),
-            ),
+            if (push?.statusFailed != true || enabled)
+              TRNavigationRow.toggle(
+                label: Text(l.alertEnabled),
+                checked: enabled,
+                onChanged: busy || push != null && !enabled && !push.canEnable
+                    ? null
+                    : (on) => _change(() => push?.setEnabled(on) ?? prefs.setEnabled(on), enabling: on),
+              ),
             if (_error case final error?) ErrorAlert(error),
             if (push != null) ...[
               if (uncertain)

@@ -57,7 +57,7 @@ Map<String, dynamic> demoAgentPreview() {
       for (final name in ['env_exec', 'file_send', 'browser_click', 'browser_type'])
         {'name': name, 'reason': 'policy'},
       {'name': 'goal_update', 'reason': 'context'},
-      {'name': 'device_capture', 'reason': 'disabled'},
+      {'name': 'device_location', 'reason': 'disabled'},
     ],
   };
 }

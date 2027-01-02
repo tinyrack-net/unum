@@ -28,7 +28,7 @@ class FileSource {
     thumbnail:
         api.config.backend == null &&
             file.removal == null &&
-            (const {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}.contains(file.mime) ||
+            (const {'text/html', 'image/png', 'image/jpeg', 'image/webp', 'image/gif'}.contains(file.mime) ||
                 supportsAudioWaveform(file.name, file.mime))
         ? () => api.attachmentThumbnail(file.id)
         : null,

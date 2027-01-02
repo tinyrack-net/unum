@@ -1,13 +1,13 @@
 // Trusted host. Never interpolate a Capsule file into this page or the bootstrap document.
 (() => {
   'use strict';
-  function boot(inspect) {
+  function boot() {
     // Opaque sandboxing is the security boundary, including for prototype
     // access and child documents. Fail closed if a host drops that boundary.
     if (self === top || self.origin !== 'null') return;
     try { void parent.document; return; } catch {}
     // Also hide storage handles exposed by some WebViews. Run before any
-    // markup, dependency, capture observer or guest script in this realm.
+    // markup, dependency or guest script in this realm.
     for (const [target, names] of [
       [window, ['localStorage', 'sessionStorage', 'indexedDB', 'webkitIndexedDB', 'caches',
         'cookieStore', 'openDatabase', 'webkitRequestFileSystem', 'webkitResolveLocalFileSystemURL']],
@@ -206,14 +206,8 @@
       };
       // Replaceable, so capsules with their own global of this name still run.
       window.unum = Object.freeze({refresh, on, call, browser:Object.freeze({signIn})});
-      // Only the native capture shell installs an in-frame observer. Its
-      // report is untrusted data; it never receives a native binding.
-      const report = inspect?.(event.data.actions, () => pending.size + streams.size);
-      const ready = async () => {
-        if (event.data.capture !== true) return;
-        if (!report) return port.postMessage(null);
-        try { port.postMessage({diagnostics:JSON.stringify(await report())}); }
-        catch { port.postMessage(null); }
+      const ready = () => {
+        if (capture) port.postMessage(null);
       };
       const nonce = document.head.querySelector('script').nonce;
       const run = (source, target) => {
@@ -299,7 +293,7 @@
 
   // hooks: loaded() once the page's scripts ran, refresh() resolving to a
   // status as JSON. Omitted by captures, which never refresh.
-  window.unumMountCapsule = (frame, bundle, invoke, stopped, captureReady, inspect, hooks) => {
+  window.unumMountCapsule = (frame, bundle, invoke, stopped, captureReady, _, hooks) => {
     const payload = JSON.parse(bundle);
     const capture = typeof captureReady === 'function';
     payload.capture = capture;
@@ -344,10 +338,6 @@
     };
     port1.onmessageerror = stop;
     port1.onmessage = ({data}) => {
-      if (inspect && active && typeof data?.diagnostics === 'string') {
-        if (queued || streams.size || data.diagnostics.length > 65536) return stop();
-        return captureReady(data.diagnostics);
-      }
       if (capture && active && data === null) return captureReady();
       if (!active || typeof data !== 'string' || data.length > 70000) return stop();
       // Not queued behind page requests: a backend read may take minutes.
@@ -423,7 +413,7 @@
       }).catch(stop);
     };
     const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-src 'none'`;
-    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">(${boot.toString()})(${inspect ? inspect.toString() : ''});</script></head><body></body></html>`;
+    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${csp}"><script nonce="${nonce}">(${boot.toString()})();</script></head><body></body></html>`;
     // The owner's side reports a state change to this view only.
     dispose.refreshed = text => {
       if (active && !capture) port1.postMessage({refresh:status(text)});

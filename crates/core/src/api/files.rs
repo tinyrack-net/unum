@@ -73,7 +73,7 @@ pub(super) async fn attachment_thumbnail(
     use axum::http::header;
     let png = app
         .attachments
-        .thumbnail(id)
+        .thumbnail(id, Some(&app.browsers))
         .await
         .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "thumbnail unavailable"))?;
     Ok((

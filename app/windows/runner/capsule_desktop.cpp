@@ -8,12 +8,10 @@
 
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace {
 using flutter::EncodableMap;
 using Value = flutter::EncodableValue;
-using Result = std::unique_ptr<flutter::MethodResult<Value>>;
 using Channel = flutter::MethodChannel<Value>;
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -69,23 +67,12 @@ bool AllowedUri(ICoreWebView2NavigationStartingEventArgs* args, bool frame) {
 struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
   Session(Channel& messenger, HWND parent, std::string key, RECT rect)
       : channel(messenger), view(parent), id(std::move(key)), bounds(rect) {}
-  // A capture never attaches to the Flutter HWND or the interactive profile.
-  Session(Channel& messenger, std::string key, RECT rect, bool dark_mode)
-      : channel(messenger),
-        view(nullptr),
-        id(std::move(key)),
-        bounds(rect),
-        capture(true),
-        dark(dark_mode) {}
   ~Session() { Close(); }
 
   Channel& channel;
   HWND view;
   const std::string id;
   RECT bounds;
-  const bool capture = false;
-  const bool dark = false;
-  Result pending;
   std::wstring html;
   ComPtr<ICoreWebView2Controller> controller;
   ComPtr<ICoreWebView2_22> web;
@@ -99,14 +86,11 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
     web.Reset();
     controller.Reset();
     html.clear();
-    if (capture && view) DestroyWindow(std::exchange(view, nullptr));
-    if (auto result = std::move(pending)) result->Error("stopped");
   }
 
   void Fail() {
     if (closed) return;
     Close();
-    if (capture) return Message(L"stopped");
     channel.InvokeMethod(
         "stopped",
         std::make_unique<Value>(EncodableMap{{Value("id"), Value(id)}}));
@@ -122,14 +106,6 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
   }
 
   void Start(const std::string& source) {
-    if (capture) {
-      // Never show this disabled parent. The controller itself stays visible
-      // so Chromium paints even though its surface cannot receive user input.
-      view = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC",
-                             L"", WS_POPUP | WS_DISABLED, 0, 0, bounds.right,
-                             bounds.bottom, nullptr, nullptr, nullptr, nullptr);
-      if (!view) return Fail();
-    }
     html = Wide(source);
     PWSTR local = nullptr;
     if (html.empty() || FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0,
@@ -137,7 +113,6 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
       return Fail();
     }
     std::wstring folder = std::wstring(local) + L"\\Unum\\CapsuleWebView2";
-    if (capture) folder += L"Capture";
     CoTaskMemFree(local);
     auto options = Make<CoreWebView2EnvironmentOptions>();
     // Defense in depth for paths not covered by WebResourceRequested.
@@ -182,8 +157,7 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
             });
     return SUCCEEDED(environment->QueryInterface(IID_PPV_ARGS(&env))) &&
            SUCCEEDED(env->CreateCoreWebView2ControllerOptions(&options)) &&
-           SUCCEEDED(options->put_ProfileName(capture ? L"UnumCapture"
-                                                      : L"UnumCapsule")) &&
+           SUCCEEDED(options->put_ProfileName(L"UnumCapsule")) &&
            SUCCEEDED(options->put_IsInPrivateModeEnabled(TRUE)) &&
            SUCCEEDED(env->CreateCoreWebView2ControllerWithOptions(
                view, options.Get(), ready.Get()));
@@ -211,32 +185,6 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
         !Observe())
       return false;
 
-    if (capture) {
-      ComPtr<ICoreWebView2Profile> profile;
-      if (FAILED(child->put_ShouldDetectMonitorScaleChanges(FALSE)) ||
-          FAILED(child->put_RasterizationScale(1.0)) ||
-          FAILED(
-              child->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)) ||
-          FAILED(child->put_ZoomFactor(1.0)) ||
-          FAILED(web->get_Profile(&profile)) ||
-          FAILED(profile->put_PreferredColorScheme(
-              dark ? COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
-                   : COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT)))
-        return false;
-      // Put this target offline before loading even the trusted shell.
-      auto offline =
-          Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
-              [weak = weak_from_this()](HRESULT hr, LPCWSTR) {
-                if (auto self = weak.lock(); self && !self->closed) {
-                  if (FAILED(hr) || !self->Load()) self->Fail();
-                }
-                return S_OK;
-              });
-      return SUCCEEDED(web->CallDevToolsProtocolMethod(
-          L"Network.emulateNetworkConditions",
-          LR"({"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0})",
-          offline.Get()));
-    }
     return Load();
   }
 
@@ -358,43 +306,6 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
       Fail();
   }
 
-  void Snapshot(Result result) {
-    if (!capture || !web || initial || closed || !ready_to_show)
-      return result->Error("not-ready");
-    if (pending) return result->Error("busy");
-    ComPtr<IStream> stream;
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
-      return result->Error("snapshot-failed");
-    pending = std::move(result);
-    auto done = Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-        [weak = weak_from_this(), stream](HRESULT hr) {
-          auto self = weak.lock();
-          if (!self || self->closed || !self->pending) return S_OK;
-          auto reply = std::move(self->pending);
-          STATSTG stat{};
-          if (FAILED(hr) || FAILED(stream->Stat(&stat, STATFLAG_NONAME)) ||
-              !stat.cbSize.QuadPart ||
-              stat.cbSize.QuadPart > 32 * 1024 * 1024 ||
-              FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
-            reply->Error("snapshot-failed");
-            return S_OK;
-          }
-          ULONG size = stat.cbSize.LowPart, read = 0;
-          std::vector<uint8_t> jpeg(size);
-          if (FAILED(stream->Read(jpeg.data(), size, &read)) || read != size)
-            reply->Error("snapshot-failed");
-          else
-            reply->Success(Value(std::move(jpeg)));
-          return S_OK;
-        });
-    // Capture only this controller's surface, never its window or the desktop.
-    if (FAILED(
-            web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-                                stream.Get(), done.Get()))) {
-      if (auto reply = std::move(pending)) reply->Error("snapshot-failed");
-    }
-  }
-
   void Message(LPCWSTR text) {
     int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1,
                                    nullptr, 0, nullptr, nullptr);
@@ -413,53 +324,7 @@ struct CapsuleDesktop::Session : std::enable_shared_from_this<Session> {
 
 CapsuleDesktop::CapsuleDesktop(flutter::BinaryMessenger* messenger, HWND view)
     : channel_(messenger, "net.tinyrack.unum/capsule-desktop",
-               &flutter::StandardMethodCodec::GetInstance()),
-      capture_channel_(messenger, "net.tinyrack.unum/capsule-capture",
-                       &flutter::StandardMethodCodec::GetInstance()) {
-  capture_channel_.SetMethodCallHandler([this](const auto& call,
-                                               Result result) {
-    const auto& method = call.method_name();
-    if (method == "supported") {
-      LPWSTR version = nullptr;
-      bool available = SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(
-                           nullptr, &version)) &&
-                       version;
-      CoTaskMemFree(version);
-      return result->Success(Value(available));
-    }
-    auto fields = std::get_if<EncodableMap>(call.arguments());
-    auto id =
-        fields ? std::get_if<std::string>(&Field(*fields, "id")) : nullptr;
-    if (!id || id->empty()) return result->Error("invalid-id");
-    if (method == "start") {
-      auto html = std::get_if<std::string>(&Field(*fields, "html"));
-      auto w = std::get_if<int32_t>(&Field(*fields, "width"));
-      auto h = std::get_if<int32_t>(&Field(*fields, "height"));
-      auto dark = std::get_if<bool>(&Field(*fields, "dark"));
-      if (!html || html->empty() || !w || !h || !dark || *w < 1 || *h < 1 ||
-          *w > 4096 || *h > 4096)
-        return result->Error("invalid-start");
-      if (capture_ && !capture_->closed) return result->Error("busy");
-      capture_ = std::make_shared<Session>(capture_channel_, *id,
-                                           RECT{0, 0, *w, *h}, *dark);
-      result->Success();
-      return capture_->Start(*html);
-    }
-    bool active = capture_ && capture_->id == *id && !capture_->closed;
-    if (method == "stop") {
-      if (active) capture_.reset();
-    } else if (method == "snapshot") {
-      if (!active) return result->Error("stopped");
-      return capture_->Snapshot(std::move(result));
-    } else if (method == "reply") {
-      auto data = std::get_if<std::string>(&Field(*fields, "data"));
-      if (!data) return result->Error("invalid-reply");
-      if (active) capture_->Reply(*data);
-    } else {
-      return result->NotImplemented();
-    }
-    result->Success();
-  });
+               &flutter::StandardMethodCodec::GetInstance()) {
   channel_.SetMethodCallHandler([this, view](const auto& call, auto result) {
     auto fields = std::get_if<EncodableMap>(call.arguments());
     auto id =
@@ -494,8 +359,6 @@ CapsuleDesktop::CapsuleDesktop(flutter::BinaryMessenger* messenger, HWND view)
 }
 
 CapsuleDesktop::~CapsuleDesktop() {
-  capture_channel_.SetMethodCallHandler(nullptr);
-  capture_.reset();
   channel_.SetMethodCallHandler(nullptr);
   current_.reset();
 }

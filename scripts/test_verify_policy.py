@@ -29,25 +29,29 @@ class Policy(unittest.TestCase):
                 self.assertEqual(len(cmds), 1)
                 self.assertIn('test/' + path.name, cmds[0])
 
-    def test_renderer_not_instrumentation(self):
+    def test_file_shell_not_instrumentation(self):
         for flags in [(), ('--iterate',)]:
-            plan = run_plan(['app/test/capture_renderer_test.dart'], *flags)
-            self.assertIn('app flutter test test/capture_renderer_test.dart', plan)
+            plan = run_plan(['app/test/file_shell_test.dart'], *flags)
+            self.assertIn('app flutter test test/file_shell_test.dart', plan)
             self.assertNotIn('demo_test', plan)
             self.assertNotIn('scripts/capture', plan)
-            plan = run_plan(['app/lib/src/pages/capture_renderer.dart'], '--why', *flags)
-            for test in ('capture_renderer', 'device_capture', 'static_html'):
+            plan = run_plan(['app/lib/src/pages/file_shell.dart'], '--why', *flags)
+            for test in ('file_shell', 'static_html'):
                 self.assertIn('test/' + test + '_test.dart', plan)
             self.assertIn('domain contract', plan)
             self.assertIn('Deferred (not run): android desktop-linux desktop-windows', plan)
             self.assertNotIn('settings.model', plan)
-            self.assertIn('scripts/ui/renderer_gate.py', plan)
+            self.assertNotIn('scripts/ui/renderer_gate.py', plan)
 
     def test_renderer_dependencies_and_real_capture_helpers(self):
         for path in policy.RENDERER_INPUTS:
             self.assertTrue(Path(path).is_file(), path)
+            self.assertIn('browser', verify.select([path]))
+            self.assertIn('scripts/ui/renderer_gate.py', run_plan([path], '--iterate'))
+        for path in policy.FILE_SHELL_INPUTS:
+            self.assertTrue(Path(path).is_file(), path)
             tasks = verify.select([path])
-            self.assertTrue('flutter:capture_renderer' in tasks or 'flutter:all' in tasks, path)
+            self.assertTrue('flutter:file_shell' in tasks or 'flutter:all' in tasks, path)
         for path in policy.CAPTURE_HELPERS:
             self.assertTrue(Path(path).is_file(), path)
             self.assertIn('capture:chat.new', verify.select([path]))
@@ -85,13 +89,13 @@ class Policy(unittest.TestCase):
 
     def test_mixed_changes_are_additive(self):
         paths = ['app/lib/src/device/wsl_discovery.dart', 'app/lib/src/pages/provider_dialog.dart',
-                 'app/test/capture_renderer_test.dart', 'crates/core/src/db.rs']
+                 'app/test/file_shell_test.dart', 'crates/core/src/db.rs']
         together = verify.coverage(paths)
         for path in paths:
             self.assertTrue(set(verify.coverage([path])).issubset(together))
         self.assertEqual(together, verify.coverage(paths[::-1]))
         focused = verify.iteration(together)
-        self.assertTrue({'flutter:capture_renderer', 'flutter:wsl', 'flutter:provider_submission',
+        self.assertTrue({'flutter:file_shell', 'flutter:wsl', 'flutter:provider_submission',
                          'external', 'e2e', 'desktop-windows'}.issubset(focused))
         self.assertIn('surfaces', together)
         self.assertNotIn('surfaces', focused)

@@ -1,24 +1,5 @@
 part of '../core_client.dart';
 
-/// Dedicated capsule captures on /devices/ws, not agent-facing device tools.
-abstract final class DeviceCaptureWire {
-  static const start = 'capture_start';
-  static const reply = 'capture_reply';
-  static Map<String, Object> available(bool enabled) => {'type': 'capture_available', 'enabled': enabled};
-  static Map<String, String> request(String id, String packet) => {
-    'type': 'capture_request',
-    'id': id,
-    'packet': packet,
-  };
-  static Map<String, Object> result(String id, {String jpeg = '', Map<String, dynamic> info = const {}}) => {
-    'type': 'capture_result',
-    'id': id,
-    'ok': jpeg.isNotEmpty,
-    'jpeg': jpeg,
-    'info': jpeg.isEmpty ? const <String, dynamic>{} : info,
-  };
-}
-
 /// Update messages on /devices/ws (proto::device).
 abstract final class DeviceUpdateWire {
   static Map<String, String?> updateHost(String? name) => {'type': 'update_host', 'environment': name};

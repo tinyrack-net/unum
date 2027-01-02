@@ -1,5 +1,7 @@
 part of '../core_client.dart';
 
+enum BrokerUnavailable { disabledByAdmin, unsupported }
+
 /// The server supplies the authenticated binding. The client never chooses it.
 final class BrokerStatus {
   const BrokerStatus({
@@ -37,11 +39,17 @@ String _brokerId(Object? value, {bool account = false}) {
 }
 
 extension NotificationBroker on CoreApi {
-  Future<BrokerStatus?> notificationsStatus({void Function()? onUnavailable}) async {
+  Future<BrokerStatus?> notificationsStatus({void Function(BrokerUnavailable)? onUnavailable}) async {
     try {
-      final data = await _notifications('GET');
-      if (data == null) {
-        onUnavailable?.call();
+      final data = (await _notifications('GET'))!;
+      if (data.containsKey('reason')) {
+        if (data['available'] != false || data.length != 2) throw const FormatException();
+        final reason = switch (data['reason']) {
+          'disabled_by_admin' => BrokerUnavailable.disabledByAdmin,
+          'unsupported' => BrokerUnavailable.unsupported,
+          _ => throw const FormatException(),
+        };
+        onUnavailable?.call(reason);
         return null;
       }
       final device = data['device_id'];
@@ -132,7 +140,6 @@ extension NotificationBroker on CoreApi {
         if (bytes.length + chunk.length > 2048) throw const FormatException();
         bytes.add(chunk);
       }
-      if (method == 'GET' && response.statusCode == 404) return null;
       if (response.statusCode !=
           (method == 'PUT'
               ? 201
